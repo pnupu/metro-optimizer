@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { buildStation, type GtfsStation, type OsmElement, parseLevels } from "./station-graph";
+import { pathTo, search, UNKNOWN_LEVEL_SECONDS, type WalkGraph } from "./walk-graph";
 
 // A made-up station: platform at level -1 running west to east, entrance A at street level.
 // Stairs reach the west end of the platform; an elevator reaches its middle.
@@ -83,6 +84,65 @@ describe("buildStation", () => {
     const platform = data.indoor.features.find((f) => f.properties.kind === "platform");
     expect(platform?.properties).toMatchObject({ lmin: -1, lmax: -1 });
     expect(data.levels).toContain(-1);
+  });
+});
+
+describe("unmapped level changes", () => {
+  // Kamppi east end: a street-level footway meets a level -2 footway with nothing vertical mapped.
+  const deep: OsmElement[] = [
+    node(1, 60.17, 24.93),
+    node(3, 60.17, 24.9318),
+    node(10, 60.1702, 24.9295, { railway: "subway_entrance", ref: "A" }),
+    node(11, 60.1701, 24.9298),
+    way(100, [1, 3], {
+      railway: "platform",
+      public_transport: "platform",
+      ref: "H9001",
+      level: "-2",
+    }),
+    way(101, [10, 11], { highway: "footway", level: "0" }),
+    way(102, [11, 1], { highway: "footway", level: "-2" }),
+  ];
+  const p = buildStation(station, deep, "").paths.find((x) => x.profile === "fastest");
+
+  test("cost each floor, so two floors cost twice one floor", () => {
+    expect(p?.steps.find((s) => s.mode === "level")).toMatchObject({
+      fromLevel: 0,
+      toLevel: -2,
+      seconds: 2 * UNKNOWN_LEVEL_SECONDS,
+    });
+    // The search cost and the steps count the change the same way.
+    const steps = p?.steps.reduce((sum, s) => sum + s.seconds, 0) ?? 0;
+    expect(Math.abs((p?.seconds ?? 0) - steps)).toBeLessThanOrEqual(1);
+  });
+
+  // Node 1 is a jump: a level -2 corridor runs through it, and a level 0 footway ends there. OSM
+  // order decides which of the two floors the jump node itself stores.
+  test.each([-2, 0])("passing a junction (stored floor %d) on one floor costs nothing", (at) => {
+    const g: WalkGraph = {
+      nodes: [
+        [24.93, 60.17, -2],
+        [24.931, 60.17, at],
+        [24.932, 60.17, -2],
+        [24.931, 60.171, 0],
+      ],
+      edges: [
+        [0, 1, 550, 0, 0],
+        [1, 2, 550, 0, 0],
+        [1, 3, 550, 0, 0],
+      ],
+      elevators: [],
+      jumps: [1],
+      platforms: [],
+      pois: [],
+    };
+    const found = search(g, [0], "fastest");
+    expect(found.cost[2]).toBeCloseTo(110 / 1.3);
+    expect(found.cost[3]).toBeCloseTo(110 / 1.3 + 2 * UNKNOWN_LEVEL_SECONDS);
+    // The steps show no change on the corridor, and one change of two floors to the footway.
+    const levels = (t: number) => pathTo(found, t, -2).steps.filter((s) => s.mode === "level");
+    expect(levels(2)).toEqual([]);
+    expect(levels(3)).toMatchObject([{ fromLevel: -2, toLevel: 0 }]);
   });
 });
 

@@ -45,8 +45,11 @@ const SPEED: Record<Mode, number> = {
   elevator: 1,
   level: 1,
 };
-/** Extra cost of a level change that OSM does not describe, seconds. */
-export const UNKNOWN_LEVEL_SECONDS = 20;
+/**
+ * Extra cost of each floor of a level change that OSM does not describe, seconds: about a mapped
+ * escalator's time per floor. A flat cost made a deep unmapped climb cheaper than a mapped one.
+ */
+export const UNKNOWN_LEVEL_SECONDS = 30;
 
 interface Adjacent {
   to: number;
@@ -71,6 +74,24 @@ function adjacency(g: WalkGraph): Adjacent[][] {
 
 const adjCache = new WeakMap<WalkGraph, Adjacent[][]>();
 
+/**
+ * Cost of an undescribed level change where a path leaves a jump node: per floor between the floor
+ * it arrived on and the floor it leaves on, the same change `summarize` reports. A jump node's own
+ * level is only one of its floors, so the floors come from the nodes before and after it.
+ */
+function levelChangeSeconds(
+  g: WalkGraph,
+  from: number,
+  at: number,
+  to: number,
+  jumps: Set<number>,
+): number {
+  const floorOf = (k: number) => (k < 0 || jumps.has(k) ? null : (g.nodes[k]?.[2] ?? null));
+  const before = floorOf(from) ?? g.nodes[at]?.[2] ?? null;
+  const after = floorOf(to);
+  return before === null || after === null ? 0 : UNKNOWN_LEVEL_SECONDS * Math.abs(before - after);
+}
+
 /** Cheapest walking time from the sources to every node, for one profile. */
 export function search(g: WalkGraph, sources: number[], profile: Profile): Search {
   let adj = adjCache.get(g);
@@ -94,12 +115,15 @@ export function search(g: WalkGraph, sources: number[], profile: Profile): Searc
       const mode = MODES[modeIndex] as Mode;
       if (profile !== "fastest" && mode === "stairs") continue;
       if (profile === "stepFree" && (mode === "escalator" || mode === "level" || noWheel)) continue;
-      const jump = jumps.has(to);
       // An undescribed level change can be stairs: never use it for step-free paths.
-      if (jump && profile === "stepFree") continue;
+      if (jumps.has(to) && profile === "stepFree") continue;
       let step = dm / 10 / SPEED[mode];
       if (elevators.has(to) && !elevators.has(u)) step += ELEVATOR_SECONDS;
-      if (jump) step += UNKNOWN_LEVEL_SECONDS;
+      const from = prevNode[u] as number;
+      // A change next to a lift is the lift's (`summarize` reports it so).
+      if (mode === "walk" && jumps.has(u) && !elevators.has(to) && !elevators.has(from)) {
+        step += levelChangeSeconds(g, from, u, to, jumps);
+      }
       const nc = c + step;
       if (nc < (cost[to] as number)) {
         cost[to] = nc;
@@ -165,6 +189,7 @@ function summarize(
   startLevel: number | null,
 ): { meters: number; steps: PathStep[]; line: PathVertex[] } {
   const elevators = new Set(g.elevators);
+  const jumps = new Set(g.jumps);
   const line: PathVertex[] = [];
   const steps: PathStep[] = [];
   let level: number | null = startLevel;
@@ -174,7 +199,8 @@ function summarize(
     const { node, edge } = chain[i] as { node: number; edge?: number };
     const before = level;
     const [lng, lat, known] = g.nodes[node] as PathVertex;
-    if (known !== null) level = known;
+    // On a jump node you are still on the floor you arrived on; the next node shows the change.
+    if (known !== null && !(i > 0 && jumps.has(node))) level = known;
     line.push([lng, lat, level]);
     const prevNode = chain[i - 1]?.node;
     if (prevNode !== undefined && elevators.has(prevNode)) viaElevator = true;
@@ -193,7 +219,7 @@ function summarize(
         fromLevel: before,
         toLevel: level,
         meters: 0,
-        seconds: elevator ? ELEVATOR_SECONDS : UNKNOWN_LEVEL_SECONDS,
+        seconds: elevator ? ELEVATOR_SECONDS : UNKNOWN_LEVEL_SECONDS * Math.abs(level - before),
         a: i - 1,
         b: i - 1,
       });
