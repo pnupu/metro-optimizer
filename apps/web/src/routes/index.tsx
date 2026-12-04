@@ -59,48 +59,54 @@ function Planner() {
   const [editing, setEditing] = useState(false);
   const compact = !!from && !!to && !editing;
   // The summary line and the form replace each other: keep the keyboard focus in the panel.
-  // A route choice also closes the form, but there the route detail takes the focus.
   const formRef = useRef<HTMLDivElement>(null);
   const summaryRef = useRef<HTMLButtonElement>(null);
   const wasCompact = useRef(compact);
-  const closedByRoute = useRef(false);
   useEffect(() => {
     if (wasCompact.current === compact) return;
     wasCompact.current = compact;
-    const byRoute = closedByRoute.current;
-    closedByRoute.current = false;
-    if (byRoute || window.innerWidth >= 768) return;
+    if (window.innerWidth >= 768) return;
     const active = document.activeElement;
     const lost = !active || active === document.body;
     if (compact && (lost || formRef.current?.contains(active))) summaryRef.current?.focus();
     else if (!compact && lost) formRef.current?.focus();
   }, [compact]);
+  // The chosen route replaces the route list, so the route detail takes the focus. This effect
+  // runs after the one above, so it also wins when a route choice closes the form.
+  const detailRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (selected === null) return;
+    const active = document.activeElement;
+    if (!active || active === document.body || active === summaryRef.current) {
+      detailRef.current?.focus();
+    }
+  }, [selected]);
   // A vertical swipe on the handle makes the panel larger or smaller. The handle captures the
   // pointer, so the swipe can end over the map.
   const swipeY = useRef<number | null>(null);
-  const swiped = useRef(false);
+  const swipedAt = useRef<number | null>(null);
   const handle = {
     onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
       swipeY.current = e.clientY;
-      swiped.current = false;
+      swipedAt.current = null;
       e.currentTarget.setPointerCapture(e.pointerId);
     },
     onPointerUp: (e: React.PointerEvent) => {
       const dy = swipeY.current === null ? 0 : e.clientY - swipeY.current;
       swipeY.current = null;
       if (Math.abs(dy) < 30) return;
-      swiped.current = true;
+      swipedAt.current = e.timeStamp;
       setSheet((s) => (dy < 0 ? (s === "min" ? "half" : "full") : s === "full" ? "half" : "min"));
     },
     onPointerCancel: () => {
       swipeY.current = null;
     },
     onClick: (e: React.MouseEvent) => {
-      // A swipe is not also a tap. A keyboard click (detail 0) has no pointer gesture.
-      if (swiped.current && e.detail !== 0) {
-        swiped.current = false;
-        return;
-      }
+      // A swipe is not also a tap: drop only the click that ends the swipe. A keyboard click
+      // (detail 0) or a later click with no pointer press still works.
+      const at = swipedAt.current;
+      swipedAt.current = null;
+      if (at !== null && e.detail !== 0 && e.timeStamp - at < 1000) return;
       setSheet((s) => (s === "min" ? "half" : s === "half" ? "full" : "min"));
     },
   };
@@ -404,16 +410,18 @@ function Planner() {
             </div>
           )}
           {!loading && current && (
-            <ItineraryDetail
-              itinerary={current}
-              guides={guides[selected ?? 0] ?? []}
-              nameOf={nameOf}
-              onBack={() => setSelected(null)}
-              onWalk={(items, index) => {
-                setWalk({ items, index });
-                setSheet("min");
-              }}
-            />
+            <div ref={detailRef} tabIndex={-1} className="outline-none">
+              <ItineraryDetail
+                itinerary={current}
+                guides={guides[selected ?? 0] ?? []}
+                nameOf={nameOf}
+                onBack={() => setSelected(null)}
+                onWalk={(items, index) => {
+                  setWalk({ items, index });
+                  setSheet("min");
+                }}
+              />
+            </div>
           )}
           {!loading && !current && itineraries.length > 0 && (
             <ul className="space-y-2">
@@ -425,7 +433,6 @@ function Planner() {
                     nameOf={nameOf}
                     onSelect={() => {
                       setSelected(i);
-                      if (editing) closedByRoute.current = true;
                       setEditing(false);
                       setSheet("full");
                     }}
