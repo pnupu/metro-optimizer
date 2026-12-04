@@ -3,13 +3,17 @@ import { describe, expect, test } from "bun:test";
 import {
   chooseEntrance,
   describeStep,
+  describeWalk,
   endOf,
   guideItinerary,
+  levelName,
   reverseSteps,
+  stepChip,
+  tidySteps,
   trainPosition,
   walkthrough,
 } from "./guidance";
-import type { Platform, StationData, StationPath } from "./station-types";
+import type { PathStep, Platform, StationData, StationPath } from "./station-types";
 
 const platform: Platform = {
   code: "H1",
@@ -96,7 +100,115 @@ describe("steps", () => {
       ],
       3,
     );
-    expect(steps.map(describeStep)).toEqual(["Take the escalator up to street level", "Walk 40 m"]);
+    expect(steps.map((s) => describeStep(s))).toEqual([
+      "Take the escalator up to street level",
+      "Walk 40 m",
+    ]);
+  });
+
+  const flight = (mode: PathStep["mode"], fromLevel: number, toLevel: number, at: number) => ({
+    mode,
+    fromLevel,
+    toLevel,
+    meters: 6,
+    seconds: 10,
+    a: at,
+    b: at,
+  });
+  const walk = (level: number, meters: number, a: number, b: number): PathStep => ({
+    mode: "walk",
+    fromLevel: level,
+    toLevel: level,
+    meters,
+    seconds: meters,
+    a,
+    b,
+  });
+
+  test("the flights of one stairwell are one step, and short walks are no step", () => {
+    // Keilaniemi entrance G: three flights with landings, then the hall and one escalator.
+    const tidy = tidySteps([
+      walk(0, 5, 0, 1),
+      flight("stairs", 0, -1, 1),
+      walk(-1, 5, 1, 2),
+      flight("stairs", -1, -2, 2),
+      walk(-2, 5, 2, 3),
+      flight("stairs", -2, -3, 3),
+      walk(-3, 60, 3, 6),
+      flight("escalator", -3, -4, 6),
+      walk(-4, 5, 6, 7),
+    ]);
+    expect(tidy.map((s) => describeStep(s, { platform: -4 }))).toEqual([
+      "Take the stairs down 3 floors",
+      "Walk 60 m",
+      "Take the escalator down to the platform",
+    ]);
+    expect(tidy[0]).toMatchObject({ fromLevel: 0, toLevel: -3, a: 1, b: 3, meters: 28 });
+  });
+
+  test("stairs then an escalator, a long walk, or a change of direction stay apart", () => {
+    const kept = tidySteps([
+      flight("stairs", 0, -1, 0),
+      flight("escalator", -1, -2, 0),
+      walk(-2, 30, 0, 1),
+      flight("escalator", -2, -3, 1),
+      flight("escalator", -3, -2, 1),
+    ]);
+    expect(kept.map((s) => s.mode)).toEqual([
+      "stairs",
+      "escalator",
+      "walk",
+      "escalator",
+      "escalator",
+    ]);
+  });
+
+  test("two lifts a few metres apart are two rides; one lift through a floor is one", () => {
+    const two = tidySteps([
+      flight("elevator", 0, -1, 0),
+      walk(-1, 6, 0, 1),
+      flight("elevator", -1, -2, 1),
+    ]);
+    expect(two.filter((s) => s.mode === "elevator")).toHaveLength(2);
+    const one = tidySteps([flight("elevator", 0, -1, 0), flight("elevator", -1, -2, 0)]);
+    expect(one.map((s) => describeStep(s))).toEqual(["Take the lift down 2 floors"]);
+  });
+
+  test("a floor is the street, the platform, a sign name, or a count from the street", () => {
+    const names = new Map([[1, "K1"]]);
+    expect(levelName(0)).toBe("street level");
+    expect(levelName(-4, { platform: -4 })).toBe("the platform level");
+    expect(levelName(-2, { platform: -4 })).toBe("2 floors below street");
+    expect(levelName(1)).toBe("1 floor above street");
+    expect(levelName(0.5)).toBe("half a floor above street");
+    expect(levelName(1, { names })).toBe("floor K1");
+    expect(describeStep(flight("escalator", 0, 1, 0), { names })).toBe(
+      "Take the escalator up to floor K1",
+    );
+    expect(stepChip(flight("stairs", 0, -3, 0), { platform: -4 })).toBe("Stairs ↓ 3 floors");
+    expect(stepChip(flight("escalator", -2, 0, 0))).toBe("Escalator ↑ street");
+    expect(describeStep({ ...flight("level", -2, 0, 0) })).toBe(
+      "Go up to street level (the map does not show how)",
+    );
+  });
+
+  test("a walk names its turns", () => {
+    const at = (east: number, north: number): [number, number] => [
+      24.93 + east / (111_195 * Math.cos((60.17 * Math.PI) / 180)),
+      60.17 + north / 111_195,
+    ];
+    expect(describeWalk([at(0, 0), at(60, 0)], 60, "the escalator")).toBe(
+      "Walk 60 m to the escalator",
+    );
+    expect(describeWalk([at(0, 0), at(45, 0), at(45, 15)], 60, "the escalator")).toBe(
+      "Walk 45 m, turn left, then walk 15 m to the escalator",
+    );
+    expect(describeWalk([at(0, 0), at(20, 0), at(20, -20), at(40, -20)], 60, "exit A")).toBe(
+      "Walk 20 m, turn right, walk 20 m, turn left, then walk 20 m to exit A",
+    );
+    expect(describeWalk([at(0, 0), at(20, 0), at(20, 20), at(40, 20), at(40, 0)], 80, "")).toBe(
+      "Walk 80 m: turn left after 20 m, then follow the line on the map",
+    );
   });
 });
 

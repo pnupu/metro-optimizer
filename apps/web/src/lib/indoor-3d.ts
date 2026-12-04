@@ -1,4 +1,5 @@
 import { cumulative, distance, projectFraction } from "./geo";
+import { stepChip } from "./guidance";
 import type { IndoorProps, LngLat, PathStep, PathVertex, StationData } from "./station-types";
 
 const FLOOR_SPACING = 3.4;
@@ -10,9 +11,16 @@ export const ROUTE_LIFT = 0.24;
 export const floorHeight = (level: number, lowest: number) => (level - lowest + 1) * FLOOR_SPACING;
 export const floorNumber = (level: number) => (level < 0 ? `−${-level}` : String(level));
 
-export function floorLabel3d(level: number, names?: ReadonlyMap<number, string>): string {
+/** A short floor label for the floor picker and the 3D floor chips. */
+export function floorLabel3d(
+  level: number,
+  names?: ReadonlyMap<number, string>,
+  platform?: number | null,
+): string {
   const name = names?.get(level);
   if (name && !/^[−-]?\d+[.,]\d+$/.test(name.trim())) return name;
+  if (level === 0) return "Street";
+  if (level === platform) return "Platform";
   const number = floorNumber(Math.trunc(level));
   return Number.isInteger(level) ? number : `${number} mezz.`;
 }
@@ -223,12 +231,6 @@ const connector = ({ kind }: IndoorProps) =>
   kind === "escalator" || kind === "stairs" || kind === "elevator";
 
 const outlineKinds = new Set(["platform", "room", "area", "corridor-area"]);
-const stepNames = {
-  stairs: "Stairs",
-  escalator: "Escalator",
-  elevator: "Lift",
-  level: "Floor change",
-};
 
 export function buildIndoorScene3d(
   station: StationData,
@@ -237,6 +239,7 @@ export function buildIndoorScene3d(
   pins: RoutePin3d[],
   floorNames: ReadonlyMap<number, string>,
   active?: { step?: PathStep; points: LngLat[]; level: number | null },
+  platform?: number | null,
 ): IndoorScene3d {
   const features = station.indoor.features;
   const lifts = features.flatMap(({ geometry, properties }) =>
@@ -338,7 +341,7 @@ export function buildIndoorScene3d(
       return [0.5, 0.25, 0.75].map((t): Point3d => [...mix(p, next, t), height]);
     });
     labels.push({
-      text: floorLabel3d(level, floorNames),
+      text: floorLabel3d(level, floorNames, platform),
       kind: level === current ? "current-floor" : "floor",
       anchors,
     });
@@ -353,13 +356,13 @@ export function buildIndoorScene3d(
       knownLevel(from) &&
       knownLevel(to) &&
       from !== to;
-    if (mode && mode !== "walk" && knownLevel(from) && knownLevel(to) && from !== to) {
+    if (step && mode !== "walk" && knownLevel(from) && knownLevel(to) && from !== to) {
       const a = shaft?.[0] ?? points[0]!;
       const b = shaft?.[1] ?? points.at(-1)!;
       const p = points.length > 2 && !shaft ? points[Math.floor(points.length / 2)]! : undefined;
       labels.push({
         kind: onStep ? "active" : "route",
-        text: `${stepNames[mode]} ${to > from ? "↑" : "↓"} ${floorLabel3d(to, floorNames)}`,
+        text: stepChip(step, { names: floorNames, platform: platform ?? null }),
         anchors: [raised(p ?? atLevel(mix(xy(a), xy(b), 0.5), (a[2] + b[2]) / 2))],
       });
     }

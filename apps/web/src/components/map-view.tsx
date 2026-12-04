@@ -12,28 +12,31 @@ import { IndoorStack3d } from "@/components/indoor-stack-3d";
 import { useTheme } from "@/components/theme-provider";
 import { modeColor } from "@/lib/format";
 import type { MetroGuide } from "@/lib/guidance";
-import { ChevronLeft, ChevronRight, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, DoorOpen, Flag, TrainFront, X } from "lucide-react";
 
-import type { WalkItem } from "@/lib/guidance";
+import { StepIcon } from "@/components/step-icon";
+
+import type { FloorContext, WalkItem } from "@/lib/guidance";
 import {
-  describeStepWithFloorName,
+  describeStep,
   exitSign,
   legLine,
   levelName,
+  stepChip,
   trainEndPoint,
 } from "@/lib/guidance";
-import type { LngLat, StationData } from "@/lib/station-types";
+import type { LngLat, PathStep, StationData } from "@/lib/station-types";
 import {
   buildIndoorScene3d,
   floorHeight,
   floorLabel3d,
   floorNames3d,
-  floorNumber,
   knownLevel,
   lowestFloor,
   type Route3d,
   type RoutePin3d,
 } from "@/lib/indoor-3d";
+import { distance } from "@/lib/geo";
 import { DATA_VERSION, loadStation, useStationIndex } from "@/lib/stations";
 import { walkGeometry } from "@/lib/trip-walk";
 import type { Itinerary } from "@/lib/transitous";
@@ -186,6 +189,18 @@ const levelRange: maplibregl.ExpressionSpecification = [
   ["==", ["get", "lmin"], ["get", "lmax"]],
   "",
   ["concat", " ", levelText("lmin"), "…", levelText("lmax")],
+];
+
+/** "Stairs −2…0" for a map to explore; only "Stairs" on a walkthrough, where the step card names the floors. */
+const verticalLabel = (range: boolean): maplibregl.ExpressionSpecification => [
+  "concat",
+  ["match", ["get", "kind"], "stairs", "Stairs", "escalator", "Escalator", "Lift"],
+  range ? levelRange : "",
+];
+const liftLabel = (range: boolean): maplibregl.ExpressionSpecification => [
+  "concat",
+  "Lift",
+  range ? levelRange : "",
 ];
 
 function addOverlays(map: MlMap, dark: boolean) {
@@ -486,11 +501,7 @@ function addOverlays(map: MlMap, dark: boolean) {
     filter: BASE_FILTER["indoor-vertical-label"],
     layout: {
       "symbol-placement": "line-center",
-      "text-field": [
-        "concat",
-        ["match", ["get", "kind"], "stairs", "Stairs", "escalator", "Escalator", "Lift"],
-        levelRange,
-      ],
+      "text-field": verticalLabel(true),
       "text-font": FONT_BOLD,
       "text-size": 11,
       "text-offset": [0, -1],
@@ -530,7 +541,7 @@ function addOverlays(map: MlMap, dark: boolean) {
     minzoom: 18,
     filter: BASE_FILTER["indoor-elevator"],
     layout: {
-      "text-field": ["concat", "Lift", levelRange],
+      "text-field": liftLabel(true),
       "text-font": FONT_BOLD,
       "text-size": 11,
       "text-offset": [0, 1.3],
@@ -619,10 +630,10 @@ function addOverlays(map: MlMap, dark: boolean) {
     source: "pins",
     minzoom: INDOOR_ZOOM,
     paint: {
-      "circle-radius": 7,
+      "circle-radius": ["case", ["boolean", ["get", "active"], true], 7, 4],
       "circle-color": "#111827",
       "circle-stroke-color": C.path,
-      "circle-stroke-width": 3,
+      "circle-stroke-width": ["case", ["boolean", ["get", "active"], true], 3, 2],
     },
   });
   map.addLayer({
@@ -630,6 +641,9 @@ function addOverlays(map: MlMap, dark: boolean) {
     type: "symbol",
     source: "pins",
     minzoom: INDOOR_ZOOM,
+    // During a walkthrough only the pins of the current step have a label: the others would
+    // cover it, and each other, in a stairwell a few metres wide.
+    filter: ["boolean", ["get", "active"], true],
     layout: {
       "text-field": ["get", "label"],
       "text-font": FONT_BOLD,
@@ -666,6 +680,27 @@ function addOverlays(map: MlMap, dark: boolean) {
     },
     "underground-dim",
   );
+}
+
+/**
+ * True for the pins that belong to the walkthrough item shown now: the floor change itself, or
+ * the pin a walk leads to. With no walkthrough every pin has its label.
+ */
+function pinActive(item: WalkItem | undefined, point: LngLat, step?: PathStep): boolean {
+  if (!item) return true;
+  const mode = item.indoorStep?.mode;
+  if (mode && mode !== "walk") return step === item.indoorStep;
+  const targets = mode === "walk" ? item.points.slice(-1) : item.points;
+  return targets.some((p) => distance(p, point) <= 3);
+}
+
+/** The icon of a walkthrough item, on the step card. */
+function ItemIcon({ kind }: { kind: WalkItem["kind"] }) {
+  if (kind === "entrance") return <DoorOpen className="size-4" aria-hidden />;
+  if (kind === "arrive") return <Flag className="size-4" aria-hidden />;
+  if (kind === "platform" || kind === "board" || kind === "ride")
+    return <TrainFront className="size-4" aria-hidden />;
+  return <StepIcon mode={kind === "street" ? "walk" : kind} />;
 }
 
 function Key({
@@ -861,21 +896,50 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
           fallbackLevel: [guide.platform.level, guide.entrance.level].find(knownLevel) ?? 0,
         }));
         const floorNames = floorNames3d(graphs.get(station.id)?.pois ?? []);
+        // The floors a rider stands on: both ends of every step, the platform and the door.
+        const pathFloors = new Set<number>();
         for (const { guide } of walks) {
           const poi = guide.poi;
           if (poi?.floor && poi.level !== null) floorNames.set(poi.level, poi.floor);
+          const { entrance, platform, steps } = guide;
+          for (const l of [
+            platform.level,
+            poi?.level ?? entrance.liftTo ?? entrance.level,
+            ...steps.flatMap((st) => [st.fromLevel, st.toLevel]),
+          ]) {
+            if (knownLevel(l)) pathFloors.add(l);
+          }
         }
-        return { station, routes, floorNames, lowest: lowestFloor(station, routes) };
+        const floors: FloorContext = {
+          names: floorNames,
+          platform: walks[0]?.guide.platform.level ?? station.platforms[0]?.level ?? null,
+        };
+        return {
+          station,
+          routes,
+          floorNames,
+          floors,
+          pathFloors,
+          lowest: lowestFloor(station, routes),
+        };
       }),
     [graphs, shown, walked],
   );
-  // The floor picker follows the stations near the map centre.
+  // The floor picker follows the stations near the map centre; a path can use floors that the
+  // station's own floor list lacks.
   const levels = useMemo(
     () =>
       zoom < INDOOR_ZOOM - 0.5
         ? []
-        : [...new Set(nearby.flatMap((s) => s.levels))].toSorted((a, b) => b - a),
-    [nearby, zoom],
+        : [
+            ...new Set(
+              nearby.flatMap((s) => [
+                ...s.levels,
+                ...(indoorRoutes.find(({ station }) => station.id === s.id)?.pathFloors ?? []),
+              ]),
+            ),
+          ].toSorted((a, b) => b - a),
+    [nearby, zoom, indoorRoutes],
   );
 
   useEffect(() => {
@@ -922,6 +986,8 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
 
   // Level filter and the underground shade.
   const closeIndoor3d = threeD && zoom >= INDOOR_ZOOM - 0.5 && levels.length > 0;
+  const walking = !!walk;
+  const item = walk ? walk.items[walk.index] : undefined;
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !ready) return;
@@ -945,10 +1011,11 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
         );
       }
     }
+    // On a walkthrough the tracks are noise: the step line must stand out.
     map.setPaintProperty(
       "metro-lines",
       "line-opacity",
-      underground ? 0.9 : closeIndoor3d ? 0.22 : 0.55,
+      walking ? 0.2 : underground ? 0.9 : closeIndoor3d ? 0.22 : 0.55,
     );
     // The street part of the trip is not on this floor.
     const streetOpacity: maplibregl.ExpressionSpecification = [
@@ -959,7 +1026,7 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
     ];
     map.setPaintProperty("route", "line-opacity", streetOpacity);
     map.setPaintProperty("route-casing", "line-opacity", streetOpacity);
-  }, [level, ready, levels.length, threeD, closeIndoor3d]);
+  }, [level, ready, levels.length, threeD, closeIndoor3d, walking]);
 
   const stationPins = useMemo(
     () =>
@@ -971,14 +1038,17 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
         const sign = guide.poi
           ? { title: guide.poi.name }
           : exitSign(guide.entrance, out ? "out" : "in");
-        const pins: (RoutePin3d & { flatPoint: LngLat; flatOnly?: true })[] = [];
+        const names = indoorRoutes.find(
+          ({ station }) => station.id === guide.station.id,
+        )?.floorNames;
+        const pins: (RoutePin3d & { flatPoint: LngLat; flatOnly?: true; step?: PathStep })[] = [];
         const pin = (
           p: LngLat | undefined,
           text: string,
           level: number | null,
           kind: RoutePin3d["kind"] = "route",
           raisedPoint = p,
-          options: { flatOnly?: true; pathPoint?: LngLat } = {},
+          options: { flatOnly?: true; pathPoint?: LngLat; step?: PathStep } = {},
         ) => {
           if (p && raisedPoint)
             pins.push({
@@ -1023,28 +1093,21 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
           const a = line[step.a];
           if (!a) continue;
           const { fromLevel, toLevel } = step;
-          const arrow =
-            fromLevel === null || toLevel === null ? "" : toLevel > fromLevel ? " ↑" : " ↓";
-          const name = {
-            stairs: "Stairs",
-            escalator: "Escalator",
-            elevator: "Lift",
-            level: "Floor change",
-          }[step.mode];
-          const target =
-            toLevel === null ? "" : ` to ${toLevel === 0 ? "street" : floorNumber(toLevel)}`;
           pin(
             [a[0], a[1]],
-            `${name}${arrow}${target}`,
+            stepChip(step, {
+              platform: guide.platform.level,
+              ...(names ? { names } : {}),
+            }),
             fromLevel ?? a[2] ?? toLevel,
             "route",
             undefined,
-            { flatOnly: true },
+            { flatOnly: true, step },
           );
         }
         return { stationId: guide.station.id, pins };
       }),
-    [walked],
+    [walked, indoorRoutes],
   );
 
   // Itinerary and in-station paths.
@@ -1081,9 +1144,9 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
     (map.getSource("pins") as GeoJSONSource | undefined)?.setData({
       type: "FeatureCollection",
       features: stationPins.flatMap(({ pins }) =>
-        pins.map(({ flatPoint, text }) => ({
+        pins.map(({ flatPoint, text, step }) => ({
           type: "Feature",
-          properties: { label: text },
+          properties: { label: text, active: pinActive(item, flatPoint, step) },
           geometry: { type: "Point", coordinates: flatPoint },
         })),
       ),
@@ -1128,20 +1191,23 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
       type: "FeatureCollection",
       features: ends,
     });
-  }, [itinerary, guides, walked, stationPins, from, to, ready, level]);
+  }, [itinerary, guides, walked, stationPins, from, to, ready, level, item]);
 
   // Walkthrough: show the current item on its own floor and fit it into view.
-  const item = walk ? walk.items[walk.index] : undefined;
   const indoorItem = indoorRoutes.find(({ station }) => item?.stationId === station.id);
-  const floorNames = threeD
-    ? (indoorItem ?? indoorRoutes.find(({ station }) => station.id === nearby[0]?.id))?.floorNames
-    : undefined;
-  const raisedFloorName = (l: number | null) =>
-    l === null
-      ? levelName(l)
-      : l === 0 && !floorNames?.get(0)
-        ? "street level"
-        : `floor ${floorLabel3d(l, floorNames)}`;
+  /** The station whose floors the picker and the legend name. */
+  const display = indoorItem ?? indoorRoutes.find(({ station }) => station.id === nearby[0]?.id);
+  const floorsOf = (it: WalkItem): FloorContext => {
+    // A street item is not on a floor of the station next to it.
+    if (!it.stationId) return {};
+    const names = indoorRoutes.find(({ station }) => station.id === it.stationId)?.floorNames;
+    return { platform: it.platformLevel ?? null, ...(names ? { names } : {}) };
+  };
+  const textOf = (it: WalkItem) =>
+    it.indoorStep && it.indoorStep.mode !== "walk"
+      ? describeStep(it.indoorStep, floorsOf(it))
+      : it.text;
+  const capital = (text: string) => text.replace(/^the /, "").replace(/^./, (c) => c.toUpperCase());
   const fitted = useRef<WalkItem | undefined>(undefined);
   const fittedTilt = useRef(false);
   useEffect(() => {
@@ -1177,27 +1243,27 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
     fittedTilt.current = threeD;
     if (item.level !== null) setLevel(item.level);
     const indoor = threeD ? indoorItem : undefined;
-    const tripPoints =
-      indoor?.routes.flatMap(({ line }) => line.map(([lng, lat]): LngLat => [lng, lat])) ?? [];
-    const tripPins = indoor
-      ? stationPins
-          .filter((p) => p.stationId === indoor.station.id)
-          .flatMap((p) => p.pins.filter((pin) => !pin.flatOnly))
-      : [];
     const b = new maplibregl.LngLatBounds(pts[0], pts[0]);
     for (const p of pts) b.extend(p);
-    for (const p of tripPoints) b.extend(p);
-    for (const pin of tripPins) b.extend(pin.point);
+    if (indoor) {
+      // The camera follows the step. A short step keeps 30 m in view, so the floors next to it
+      // still show where it is in the station.
+      const c = b.getCenter();
+      const dLat = 15 / 111_320;
+      const dLng = dLat / Math.cos((c.lat * Math.PI) / 180);
+      b.extend([c.lng - dLng, c.lat - dLat]);
+      b.extend([c.lng + dLng, c.lat + dLat]);
+    }
     const phone = window.innerWidth < 768;
-    const padding = indoor
-      ? phone
-        ? { top: 180, bottom: 286, left: 55, right: 87 }
-        : { top: 110, bottom: 240, left: 215, right: 200 }
-      : phone
-        ? { top: 130, bottom: 290, left: 60, right: 90 }
-        : { top: 130, bottom: 150, left: 120, right: 120 };
+    // On a phone the step card covers the bottom of the map, the floor row the top, and the map
+    // controls the right edge. The sides also keep room for the label of the step.
+    const padding = phone
+      ? { top: indoor ? 110 : 80, bottom: 200, left: 60, right: 76 }
+      : indoor
+        ? { top: 110, bottom: 240, left: 215, right: 200 }
+        : { top: 130, bottom: 190, left: 120, right: 120 };
     const maxZoom = indoor
-      ? 18.5
+      ? 19
       : item.kind === "entrance" || item.kind === "arrive" || item.kind === "board"
         ? 17.5
         : 19;
@@ -1213,17 +1279,13 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
       const targetZoom = map.cameraForBounds(b, fit)?.zoom ?? maxZoom;
       const coordinate = maplibregl.MercatorCoordinate.fromLngLat(b.getCenter());
       const pixelsPerMeter = coordinate.meterInMercatorCoordinateUnits() * 512 * 2 ** targetZoom;
-      const heights = indoor.routes
-        .flatMap(({ line, steps }) => [
-          ...line.map((p) => p[2]),
-          ...steps.flatMap(({ fromLevel, toLevel }) => [fromLevel, toLevel]),
-        ])
-        .filter(knownLevel);
+      // Centre the floor of the step (or the middle of a floor change), not the ground under it.
+      const heights = [item.indoorStep?.fromLevel, item.indoorStep?.toLevel].filter(knownLevel);
       const middle = heights.length
         ? (Math.min(...heights) + Math.max(...heights)) / 2
         : (item.level ?? 0);
       offsetY = Math.min(
-        map.getCanvas().clientHeight * 0.16,
+        map.getCanvas().clientHeight * 0.25,
         Math.max(
           0,
           floorHeight(middle, indoor.lowest) * pixelsPerMeter * Math.sin((pitch * Math.PI) / 180),
@@ -1236,13 +1298,12 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
       pitch,
       duration: 700,
     });
-  }, [item, indoorItem, stationPins, ready, threeD]);
+  }, [item, indoorItem, ready, threeD]);
 
   const view3d = useMemo(() => {
     if (!threeD) return;
-    const display = indoorItem ?? indoorRoutes.find(({ station }) => station.id === nearby[0]?.id);
     if (!display) return;
-    const { station, routes, floorNames } = display;
+    const { station, routes, floorNames, floors } = display;
     const pins = stationPins
       .filter((p) => p.stationId === station.id)
       .flatMap((p) => p.pins.filter((pin) => !pin.flatOnly));
@@ -1254,16 +1315,21 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
             ...(item.indoorStep ? { step: item.indoorStep } : {}),
           }
         : undefined;
-    return buildIndoorScene3d(station, routes, level, pins, floorNames, active);
-  }, [threeD, indoorItem, indoorRoutes, nearby, stationPins, item, level]);
+    return buildIndoorScene3d(station, routes, level, pins, floorNames, active, floors.platform);
+  }, [threeD, display, stationPins, item, level]);
 
   // Swap the flat indoor layers for the 3D stack.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !ready) return;
     for (const id of FLAT_INDOOR_LAYERS) {
-      if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", threeD ? "none" : "visible");
+      // On a walkthrough the step card names the exit and the current pin has its label: the
+      // sign texts of every other exit only cover the step.
+      const hidden = threeD || (walking && id === "entrance-label");
+      if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", hidden ? "none" : "visible");
     }
+    map.setLayoutProperty("indoor-vertical-label", "text-field", verticalLabel(!walking));
+    map.setLayoutProperty("indoor-elevator-label", "text-field", liftLabel(!walking));
     map.setLayoutProperty("indoor-3d-shade", "visibility", threeD ? "visible" : "none");
     // Keep the raised stack in front of the street-map buildings.
     for (const layer of map.getStyle().layers) {
@@ -1286,26 +1352,16 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
           ]
         : null,
     );
-  }, [threeD, ready, walked]);
+  }, [threeD, ready, walked, walking]);
   useEffect(() => {
     if (!fitted.current)
       mapRef.current?.easeTo({ pitch: threeD ? INDOOR_PITCH : 0, duration: 600 });
   }, [threeD]);
 
-  const usedLevels = useMemo(() => {
-    const set = new Set<number>();
-    for (const g of guides) {
-      for (const guide of [g.board, g.alight]) {
-        for (const v of guide?.line ?? []) if (v[2] !== null) set.add(v[2]);
-        for (const st of guide?.steps ?? []) {
-          if (st.fromLevel !== null) set.add(st.fromLevel);
-          if (st.toLevel !== null) set.add(st.toLevel);
-        }
-        if (guide?.platform.level != null) set.add(guide.platform.level);
-      }
-    }
-    return set;
-  }, [guides]);
+  const usedLevels = useMemo(
+    () => new Set(indoorRoutes.flatMap(({ pathFloors }) => [...pathFloors])),
+    [indoorRoutes],
+  );
 
   // Fit the itinerary.
   useEffect(() => {
@@ -1326,13 +1382,18 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
     });
   }, [itinerary]);
 
-  const routedFloors = view3d?.route.length
-    ? view3d.plates.map((plate) => plate.level).toReversed()
-    : undefined;
+  // On a walkthrough the picker lists the floors of the path, not every floor of the building.
+  const routedFloors =
+    walking && indoorItem
+      ? [...indoorItem.pathFloors]
+      : view3d?.route.length
+        ? view3d.plates.map((plate) => plate.level)
+        : undefined;
   // Keep the floor shown in the picker, so it is never hidden with no floor checked.
   const floorOptions = routedFloors
     ? [...new Set([...routedFloors, level])].toSorted((a, b) => b - a)
     : levels;
+  const next = walk?.items[walk.index + 1];
 
   return (
     <div className="relative h-full w-full">
@@ -1344,18 +1405,12 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
         </>
       )}
       {walk && item && (
-        <div className="absolute inset-x-2 bottom-[148px] z-20 mx-auto max-w-md rounded-xl border bg-background/97 p-2 shadow-lg md:bottom-4">
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              aria-label="Previous step"
-              disabled={walk.index === 0}
-              onClick={() => onWalk?.(walk.index - 1)}
-              className="grid size-10 shrink-0 place-items-center rounded-lg hover:bg-muted disabled:opacity-30"
-            >
-              <ChevronLeft className="size-5" />
-            </button>
-            <div className="min-w-0 flex-1 px-1" aria-live="polite">
+        <div className="absolute inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-20 mx-auto flex max-w-md flex-col gap-2 rounded-2xl border bg-background p-2 shadow-lg md:bottom-4">
+          <div className="flex items-start gap-2">
+            <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-full bg-[#ff6319]/10 text-[#c2410c] dark:text-[#ff8a50]">
+              <ItemIcon kind={item.kind} />
+            </span>
+            <div className="min-w-0 flex-1" aria-live="polite">
               <div className="text-muted-foreground text-xs">
                 Step {walk.index + 1} of {walk.items.length} ·{" "}
                 <span className="font-semibold text-[#c2410c] dark:text-[#ff8a50]">
@@ -1363,41 +1418,45 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
                     ? "On board"
                     : item.kind === "board"
                       ? "Boarding"
-                      : threeD && item.level !== null
-                        ? raisedFloorName(item.level).replace(/^./, (c) => c.toUpperCase())
-                        : item.level === null
-                          ? "floor unknown"
-                          : item.level === 0
-                            ? "Street level"
-                            : `Level ${item.level > 0 ? item.level : `−${-item.level}`}`}
+                      : item.level === null
+                        ? "Floor unknown"
+                        : capital(levelName(item.level, floorsOf(item)))}
                 </span>
               </div>
-              <div className="font-medium text-sm leading-snug">
-                {threeD && item.indoorStep && item.indoorStep.mode !== "walk"
-                  ? describeStepWithFloorName(item.indoorStep, raisedFloorName)
-                  : threeD
-                    ? item.text.replace(/\blevel ([−-]?\d+\.\d+)/g, (_, value: string) =>
-                        raisedFloorName(Number(value.replace("−", "-"))),
-                      )
-                    : item.text}
-              </div>
+              <div className="font-medium text-[15px] leading-snug">{textOf(item)}</div>
+              {next && (
+                <div className="mt-0.5 truncate text-muted-foreground text-xs">
+                  Then: {textOf(next)}
+                </div>
+              )}
             </div>
+            <button
+              type="button"
+              aria-label="End the walkthrough"
+              onClick={() => onWalk?.(undefined)}
+              className="-mt-1 -mr-1 grid size-9 shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-muted pointer-coarse:size-11"
+            >
+              <X className="size-4" />
+            </button>
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              aria-label="Previous step"
+              disabled={walk.index === 0}
+              onClick={() => onWalk?.(walk.index - 1)}
+              className="flex h-11 flex-1 items-center justify-center gap-1 rounded-lg border font-medium text-sm hover:bg-muted disabled:opacity-30"
+            >
+              <ChevronLeft className="size-4" aria-hidden /> Back
+            </button>
             <button
               type="button"
               aria-label="Next step"
               disabled={walk.index === walk.items.length - 1}
               onClick={() => onWalk?.(walk.index + 1)}
-              className="grid size-10 shrink-0 place-items-center rounded-lg bg-[#ff6319] text-white hover:bg-[#ea580c] disabled:opacity-30"
+              className="flex h-11 flex-[2] items-center justify-center gap-1 rounded-lg bg-[#ff6319] font-medium text-sm text-white hover:bg-[#ea580c] disabled:opacity-30"
             >
-              <ChevronRight className="size-5" />
-            </button>
-            <button
-              type="button"
-              aria-label="End the walkthrough"
-              onClick={() => onWalk?.(undefined)}
-              className="grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-muted"
-            >
-              <X className="size-4" />
+              Next <ChevronRight className="size-4" aria-hidden />
             </button>
           </div>
         </div>
@@ -1415,9 +1474,16 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
           3D
         </button>
       )}
-      {levels.length > 0 && floorOptions.length > 1 && (
+      {/* A street or ride step of a walkthrough is on no floor of a station. */}
+      {levels.length > 0 && floorOptions.length > 1 && (!walking || indoorItem) && (
         <div
-          className="absolute top-[13.5rem] right-2.5 z-10 flex max-h-[34svh] flex-col overflow-y-auto rounded-md border bg-background/95 shadow-md md:top-56"
+          // On a phone walkthrough the floors are a row at the top left: at the right edge the
+          // picker covered the labels of the step.
+          className={`absolute z-10 flex rounded-md border bg-background/95 shadow-md md:top-56 md:right-2.5 md:max-h-[34svh] md:flex-col md:overflow-y-auto ${
+            walking
+              ? "max-md:top-2 max-md:left-2 max-md:max-w-[calc(100%-4.5rem)] max-md:overflow-x-auto"
+              : "max-md:top-[13.5rem] max-md:right-2.5 max-md:max-h-[34svh] max-md:flex-col max-md:overflow-y-auto"
+          }`}
           role="radiogroup"
           aria-label="Floor"
         >
@@ -1427,14 +1493,14 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
               type="button"
               role="radio"
               aria-checked={l === level}
-              aria-label={threeD ? raisedFloorName(l) : levelName(l)}
+              aria-label={capital(levelName(l, display?.floors))}
               onClick={() => setLevel(l)}
               aria-description={usedLevels.has(l) ? "Your path uses this floor" : undefined}
-              className={`relative w-9 font-medium tabular-nums pointer-coarse:w-11 ${threeD ? "min-h-9 shrink-0 break-words px-1 text-xs pointer-coarse:min-h-11" : "h-9 text-sm pointer-coarse:h-11"} ${
+              className={`relative min-h-9 min-w-9 shrink-0 px-1.5 font-medium text-xs tabular-nums pointer-coarse:min-h-11 pointer-coarse:min-w-11 ${
                 l === level ? "bg-[#ff6319] text-white" : "hover:bg-muted"
               }`}
             >
-              {threeD ? floorLabel3d(l, floorNames) : floorNumber(l)}
+              {floorLabel3d(l, display?.floorNames, display?.floors.platform)}
               {usedLevels.has(l) && l !== level && (
                 <span
                   className="absolute top-1 right-1 size-1.5 rounded-full bg-[#ff6319]"
@@ -1450,10 +1516,7 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
           className={`pointer-events-none absolute top-2 left-2 z-10 max-w-[60%] rounded-lg bg-background/95 px-2.5 py-1.5 text-[11px] shadow-md md:top-3 md:left-3 ${walk ? "max-md:hidden" : ""}`}
         >
           <div className="mb-1 font-semibold text-xs">
-            {level === 0 ? "Street level" : `Level ${floorNumber(level)}`}
-            <span className="font-normal text-muted-foreground">
-              {level < 0 ? " · below street" : level > 0 ? " · above street" : ""}
-            </span>
+            {capital(levelName(level, display?.floors))}
           </div>
           <ul className="grid grid-cols-2 gap-x-3 gap-y-0.5">
             <Key color={INDOOR_COLORS.path} label="Your path" />

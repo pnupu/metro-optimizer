@@ -9,6 +9,7 @@ import {
   decodePolyline,
   distance,
   projectFraction,
+  turns,
 } from "./geo";
 import type { Leg, Place } from "./transitous";
 import { gtfsId } from "./transitous";
@@ -192,6 +193,7 @@ function guideFor(
     };
     steps = direction === "in" ? [ride, ...steps] : [...steps, ride];
   }
+  steps = tidySteps(steps);
   return {
     station,
     platform,
@@ -315,7 +317,7 @@ export function guideToPoi(
     platform,
     entrance,
     path,
-    steps: result.steps,
+    steps: tidySteps(result.steps),
     line,
     direction,
     trainPosition: travel === undefined ? 0.5 : trainPosition(platform, travel, position),
@@ -415,33 +417,175 @@ export function guideItinerary(
   return guides;
 }
 
-export function levelName(level: number | null): string {
-  if (level === null) return "another level";
-  if (level === 0) return "street level";
-  return `level ${level > 0 ? level : `−${Math.abs(level)}`}`;
+/** What a rider can match with the station: its platform floor and the building's floor names. */
+export interface FloorContext {
+  platform?: number | null;
+  /** Floor names on the building's own signs (OSM `level:ref`), by level. */
+  names?: ReadonlyMap<number, string>;
 }
+
+/** A sign name for a floor; a bare decimal ("0.5") is OSM's level, not a name. */
+export function floorRef(level: number, ctx: FloorContext): string | undefined {
+  const name = ctx.names?.get(level)?.trim();
+  return name && !/^[−-]?\d+[.,]\d+$/.test(name) ? name : undefined;
+}
+
+/** "1 floor", "3 floors"; OSM maps a mezzanine as a half level. */
+const floorCount = (n: number) => (n === 0.5 ? "half a floor" : `${n} floor${n === 1 ? "" : "s"}`);
+
+/**
+ * A floor in words. No station sign shows an OSM level number, so a floor is the street, the
+ * platform, a name from the building's signs, or a count of floors from the street.
+ */
+export function levelName(level: number | null, ctx: FloorContext = {}): string {
+  if (level === null) return "another level";
+  const name = floorRef(level, ctx);
+  if (name) return `floor ${name}`;
+  if (level === 0) return "street level";
+  if (level === ctx.platform) return "the platform level";
+  return `${floorCount(Math.abs(level))} ${level < 0 ? "below" : "above"} street`;
+}
+
+/** Where a floor change ends: " to street level", " to floor K1", or " 3 floors". */
+function climbTarget(s: PathStep, ctx: FloorContext, short: boolean): string {
+  const { fromLevel, toLevel } = s;
+  if (toLevel === null) return short ? "" : " to another level";
+  const name = floorRef(toLevel, ctx);
+  if (name) return short ? ` ${name}` : ` to floor ${name}`;
+  if (toLevel === 0) return short ? " street" : " to street level";
+  if (toLevel === ctx.platform) return short ? " platform" : " to the platform";
+  if (fromLevel === null) return short ? "" : ` to ${levelName(toLevel, ctx)}`;
+  return fromLevel === toLevel ? "" : ` ${floorCount(Math.abs(toLevel - fromLevel))}`;
+}
+
+const walkMeters = (meters: number) => Math.max(5, Math.round(meters / 5) * 5);
 
 /** One plain sentence for a path step. */
-export function describeStep(s: PathStep): string {
-  return describeStepWithFloorName(s, levelName);
+export function describeStep(s: PathStep, ctx: FloorContext = {}): string {
+  if (s.mode === "walk") return `Walk ${walkMeters(s.meters)} m`;
+  const known = s.fromLevel !== null && s.toLevel !== null && s.fromLevel !== s.toLevel;
+  const dir = !known ? "" : (s.toLevel as number) > (s.fromLevel as number) ? " up" : " down";
+  const act = {
+    stairs: "Take the stairs",
+    escalator: "Take the escalator",
+    elevator: "Take the lift",
+    level: "Go",
+  }[s.mode];
+  const unmapped = s.mode === "level" ? " (the map does not show how)" : "";
+  return `${act}${dir}${climbTarget(s, ctx, false)}${unmapped}`;
 }
 
-export function describeStepWithFloorName(s: PathStep, nameOfLevel: typeof levelName): string {
-  const up = s.fromLevel !== null && s.toLevel !== null && s.toLevel > s.fromLevel;
-  const dir = s.fromLevel === s.toLevel ? "" : up ? " up" : " down";
-  const to = nameOfLevel(s.toLevel);
-  switch (s.mode) {
-    case "walk":
-      return `Walk ${Math.max(5, Math.round(s.meters / 5) * 5)} m`;
-    case "stairs":
-      return `Take the stairs${dir} to ${to}`;
-    case "escalator":
-      return `Take the escalator${dir} to ${to}`;
-    case "elevator":
-      return `Take the elevator${dir} to ${to}`;
-    case "level":
-      return `Go${dir} to ${to} (the map does not show how)`;
+/** A short map label for a floor change: "Stairs ↓ 3 floors", "Escalator ↑ street". */
+export function stepChip(s: PathStep, ctx: FloorContext = {}): string {
+  const name = {
+    stairs: "Stairs",
+    escalator: "Escalator",
+    elevator: "Lift",
+    level: "Floor change",
+  };
+  if (s.mode === "walk") return "";
+  const arrow =
+    s.fromLevel === null || s.toLevel === null || s.fromLevel === s.toLevel
+      ? ""
+      : s.toLevel > s.fromLevel
+        ? " ↑"
+        : " ↓";
+  return `${name[s.mode]}${arrow}${climbTarget(s, ctx, true)}`;
+}
+
+/** Landings split one stairwell into flights: a walk this short between two flights is a landing. */
+const LANDING_METERS = 12;
+/** A walk shorter than this (a door, a landing) is not a step of its own. */
+const SHORT_WALK_METERS = 8;
+
+const climbs = (s: PathStep): s is PathStep & { fromLevel: number; toLevel: number } =>
+  s.mode !== "walk" &&
+  s.mode !== "level" &&
+  s.fromLevel !== null &&
+  s.toLevel !== null &&
+  s.fromLevel !== s.toLevel;
+
+/**
+ * The steps a rider acts on: the flights of one stairwell (or one escalator bank, or one lift
+ * ride) become one step, and walks of a few metres disappear. The indices still cover the line.
+ */
+export function tidySteps(steps: PathStep[]): PathStep[] {
+  const merged: PathStep[] = [];
+  for (const s of steps) {
+    const last = merged.at(-1);
+    const landing = last?.mode === "walk" ? last : undefined;
+    const before = landing ? merged.at(-2) : last;
+    // Two lifts a few metres apart are two rides: join lift steps only when nothing is between.
+    const gap = s.mode === "elevator" ? 2 : LANDING_METERS;
+    if (
+      climbs(s) &&
+      before &&
+      climbs(before) &&
+      before.mode === s.mode &&
+      before.toLevel === s.fromLevel &&
+      before.toLevel > before.fromLevel === s.toLevel > s.fromLevel &&
+      (!landing || landing.meters < gap)
+    ) {
+      if (landing) merged.pop();
+      merged[merged.length - 1] = {
+        ...before,
+        toLevel: s.toLevel,
+        meters: before.meters + (landing?.meters ?? 0) + s.meters,
+        seconds: before.seconds + (landing?.seconds ?? 0) + s.seconds,
+        a: Math.min(before.a, s.a),
+        b: Math.max(before.b, s.b),
+      };
+    } else merged.push(s);
   }
+  return merged.filter((s) => s.mode !== "walk" || s.meters >= SHORT_WALK_METERS);
+}
+
+/** "Walk 45 m, turn left, then walk 15 m to the escalator". */
+export function describeWalk(points: LngLat[], meters: number, target: string): string {
+  const to = target ? ` to ${target}` : "";
+  const total = walkMeters(meters);
+  const length = cumulative(points).at(-1) ?? 0;
+  const found = length > 0 ? turns(points) : [];
+  if (found.length === 0) return `Walk ${total} m${to}`;
+  // The step's own length is the surveyed one: scale the turn distances to it.
+  const scale = meters / length;
+  if (found.length > 2) {
+    const first = found[0] as (typeof found)[number];
+    return `Walk ${total} m${to}: turn ${first.side} after ${walkMeters(first.at * scale)} m, then follow the line on the map`;
+  }
+  const parts: string[] = [];
+  let done = 0;
+  for (const turn of found) {
+    parts.push(`walk ${walkMeters((turn.at - done) * scale)} m, turn ${turn.side}`);
+    done = turn.at;
+  }
+  const text = `${parts.join(", ")}, then walk ${walkMeters((length - done) * scale)} m${to}`;
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+}
+
+/** One sentence for each step of a station path, in walking order. */
+export function stepTexts(guide: StationGuide, ctx: FloorContext = {}): string[] {
+  const floors = { platform: guide.platform.level, ...ctx };
+  // Say where each walk leads: the next floor change, the platform, or the exit.
+  const target = (next: PathStep | undefined) => {
+    if (!next) return guide.direction === "in" ? "the platform" : entranceShort(guide.entrance);
+    return {
+      stairs: "the stairs",
+      escalator: "the escalator",
+      elevator: "the lift",
+      level: "the floor change",
+      walk: "",
+    }[next.mode];
+  };
+  return guide.steps.map((s, i) =>
+    s.mode === "walk"
+      ? describeWalk(
+          guide.line.slice(Math.max(0, s.a), s.b + 1).map(([lng, lat]) => [lng, lat] as LngLat),
+          s.meters,
+          target(guide.steps[i + 1]),
+        )
+      : describeStep(s, floors),
+  );
 }
 
 /**
@@ -491,6 +635,8 @@ export interface WalkItem {
   /** The station and surveyed path used to draw this item in the indoor map. */
   stationId?: string;
   indoorStep?: PathStep;
+  /** The platform floor of the station path, for the floor names of this item. */
+  platformLevel?: number | null;
 }
 
 /**
@@ -509,18 +655,19 @@ export function walkthrough(guide: StationGuide, trainEnd?: TrainEnd, toward?: s
     ...(trainEnd ? [trainEndPoint(guide, trainEnd)] : []),
   ];
   const level = (s: PathStep) => s.fromLevel ?? s.toLevel;
-  const steps: WalkItem[] = guide.steps.map((s) => ({
-    text: describeStep(s),
+  const texts = stepTexts(guide);
+  const steps: WalkItem[] = guide.steps.map((s, i) => ({
+    text: texts[i] as string,
     level: level(s),
-    // A floor change is a point in the data: show it with its neighbours for context.
-    points: s.mode === "walk" ? span(s.a, s.b) : span(s.a - 1, s.b + 1),
+    // A floor change is its own flights, or one point: never the walks on each side of it.
+    points: span(s.a, s.b),
     kind: s.mode,
     indoorStep: s,
   }));
   const platform: WalkItem = {
     text:
       guide.direction === "in"
-        ? `Platform (${levelName(guide.platform.level)}): follow signs for trains${toward ? ` toward ${toward}` : ""}${trainEnd && trainEnd !== endOf(guide.trainPosition) ? ` and walk to the ${trainEnd}` : ""}`
+        ? `Platform: ${trainEnd && trainEnd !== endOf(guide.trainPosition) ? `walk to the ${trainEnd}, then ` : ""}take the train${toward ? ` toward ${toward}` : ""}`
         : guide.poi
           ? `Get off at the ${trainEnd ?? "nearest door"}, then head for ${poiLabel(guide.poi)}`
           : `Get off at the ${trainEnd ?? "nearest door"}, then follow signs for ${sign.short}`,
@@ -544,23 +691,7 @@ export function walkthrough(guide: StationGuide, trainEnd?: TrainEnd, toward?: s
         points: [entrance],
         kind: "entrance",
       };
-  // Say where each walk leads: the next floor change, the platform, or the exit.
-  const target = (next: PathStep | undefined) => {
-    if (!next) return guide.direction === "in" ? "the platform" : entranceShort(guide.entrance);
-    return {
-      stairs: "the stairs",
-      escalator: "the escalator",
-      elevator: "the lift",
-      level: "the floor change",
-      walk: "",
-    }[next.mode];
-  };
-  guide.steps.forEach((s, i) => {
-    const t = s.mode === "walk" ? target(guide.steps[i + 1]) : "";
-    const item = steps[i];
-    if (t && item) item.text = `${item.text} to ${t}`;
-  });
   return (guide.direction === "in" ? [door, ...steps, platform] : [platform, ...steps, door]).map(
-    (item) => ({ ...item, stationId: guide.station.id }),
+    (item) => ({ ...item, stationId: guide.station.id, platformLevel: guide.platform.level }),
   );
 }

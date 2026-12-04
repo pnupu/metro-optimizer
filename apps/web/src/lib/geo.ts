@@ -74,3 +74,71 @@ export function cumulative(line: LngLat[]): number[] {
   }
   return acc;
 }
+
+export interface Turn {
+  /** Distance from the start of the line to the turn, in meters. */
+  at: number;
+  side: "left" | "right";
+}
+
+/**
+ * The real turns of a walked line. Hand-drawn indoor ways have small jogs: only legs of
+ * `minLeg` meters or more count, and a turn is a change of 45° or more between two such legs.
+ */
+export function turns(line: LngLat[], minLeg = 8, tolerance = 3): Turn[] {
+  const origin = line[0];
+  if (!origin || line.length < 3) return [];
+  const k = Math.cos(rad(origin[1]));
+  const m = (R * Math.PI) / 180;
+  const pts = line.map(([lng, lat]) => [(lng - origin[0]) * k * m, (lat - origin[1]) * m] as const);
+  // Douglas–Peucker: keep only the vertices that leave the straight line by more than `tolerance`.
+  const keep = new Set([0, pts.length - 1]);
+  const stack: [number, number][] = [[0, pts.length - 1]];
+  while (stack.length > 0) {
+    const [a, b] = stack.pop() as [number, number];
+    const [ax, ay] = pts[a] as readonly [number, number];
+    const [bx, by] = pts[b] as readonly [number, number];
+    const len = Math.hypot(bx - ax, by - ay);
+    let far = -1;
+    let farD = tolerance;
+    for (let i = a + 1; i < b; i++) {
+      const [px, py] = pts[i] as readonly [number, number];
+      const d =
+        len === 0
+          ? Math.hypot(px - ax, py - ay)
+          : Math.abs((bx - ax) * (py - ay) - (by - ay) * (px - ax)) / len;
+      if (d > farD) {
+        farD = d;
+        far = i;
+      }
+    }
+    if (far >= 0) {
+      keep.add(far);
+      stack.push([a, far], [far, b]);
+    }
+  }
+  const simple = [...keep]
+    .toSorted((a, b) => a - b)
+    .map((i) => pts[i] as readonly [number, number]);
+  const found: Turn[] = [];
+  let along = 0;
+  /** Heading of the last long leg, and the distance at its end. */
+  let previous: { heading: number; end: number } | undefined;
+  for (let i = 1; i < simple.length; i++) {
+    const [ax, ay] = simple[i - 1] as readonly [number, number];
+    const [bx, by] = simple[i] as readonly [number, number];
+    const length = Math.hypot(bx - ax, by - ay);
+    if (length >= minLeg) {
+      const heading = (Math.atan2(bx - ax, by - ay) * 180) / Math.PI;
+      if (previous) {
+        const change = ((heading - previous.heading + 540) % 360) - 180;
+        if (Math.abs(change) >= 45) {
+          found.push({ at: previous.end, side: change > 0 ? "right" : "left" });
+        }
+      }
+      previous = { heading, end: along + length };
+    }
+    along += length;
+  }
+  return found;
+}

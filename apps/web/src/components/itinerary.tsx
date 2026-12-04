@@ -17,7 +17,7 @@ import { type ReactNode, useMemo } from "react";
 import { delay, minutes, modeColor, MODE_NAME, time } from "@/lib/format";
 import type { MetroGuide, StationGuide, TrainEnd } from "@/lib/guidance";
 import {
-  describeStep,
+  stepTexts,
   endOf,
   entranceShort,
   exitSign,
@@ -180,6 +180,7 @@ function StationCard({
   walk: (index: number) => void;
 }) {
   const { station, entrance, platform, steps } = guide;
+  const texts = stepTexts(guide);
   const platformEnd = endOf(guide.trainPosition);
   const sign = exitSign(entrance, direction);
   const via = guide.path.via ?? [];
@@ -247,7 +248,7 @@ function StationCard({
               className="text-left underline decoration-dotted underline-offset-4 hover:decoration-solid"
               onClick={() => walk(i + 1)}
             >
-              {describeStep(s)}
+              {texts[i]}
             </button>
           </Row>
         ))}
@@ -257,8 +258,7 @@ function StationCard({
               <strong>Follow signs for trains{toward ? ` toward ${toward}` : ""}</strong>
             </Row>
             <Row icon={<TrainFront className="size-4 shrink-0" aria-hidden />} muted>
-              You reach the platform ({levelName(platform.level)}) near the {platformEnd} of the
-              train
+              You reach the platform near the {platformEnd} of the train
               {trainEnd && trainEnd !== platformEnd ? `. Walk to the ${trainEnd}.` : "."}
             </Row>
           </>

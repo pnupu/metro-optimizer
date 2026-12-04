@@ -160,14 +160,19 @@ function Planner() {
           {...(from ? { from } : {})}
           {...(to ? { to } : {})}
           {...(walk ? { walk } : {})}
-          onWalk={(index) =>
-            setWalk((w) => (w && index !== undefined ? { ...w, index } : undefined))
-          }
+          onWalk={(index) => {
+            setWalk((w) => (w && index !== undefined ? { ...w, index } : undefined));
+            // The route panel comes back when the walkthrough ends.
+            if (index === undefined) setSheet("half");
+          }}
         />
       </div>
 
       <aside
         className={`absolute inset-x-0 bottom-0 z-20 flex flex-col rounded-t-2xl border-t bg-background shadow-[0_-8px_30px_rgba(0,0,0,0.18)] transition-[max-height] duration-300 md:static md:order-1 md:h-svh md:max-h-none md:rounded-none md:border-t-0 md:border-r md:shadow-none ${
+          // On a phone the walkthrough has the whole screen: its step card replaces this panel.
+          walk ? "max-md:hidden" : ""
+        } ${
           sheet === "full" ? "max-h-[88svh]" : sheet === "half" ? "max-h-[58svh]" : "max-h-[132px]"
         }`}
       >
