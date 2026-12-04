@@ -163,6 +163,15 @@ const FLAT_INDOOR_LAYERS = [
   "pins-label",
 ];
 
+/** The flat station layers that stay on an outdoor step: named buildings, exits, the step's pin. */
+const OUTDOOR_LAYERS = new Set([
+  "building-label",
+  "entrance",
+  "entrance-letter",
+  "pins",
+  "pins-label",
+]);
+
 const levelFilter = (level: number): maplibregl.FilterSpecification => [
   "all",
   ["<=", ["get", "lmin"], level],
@@ -991,9 +1000,13 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
   }, [shown, ready, guides]);
 
   // Level filter and the underground shade.
-  const closeIndoor3d = threeD && zoom >= INDOOR_ZOOM - 0.5 && levels.length > 0;
   const walking = !!walk;
   const item = walk ? walk.items[walk.index] : undefined;
+  // A street, ride or arrival step of a walkthrough is outside every station. It uses the flat
+  // street map: the raised floors would hang above the street, and the walk would not meet them.
+  const outdoor = !!item && !item.stationId;
+  const raised = threeD && !outdoor;
+  const closeIndoor3d = raised && zoom >= INDOOR_ZOOM - 0.5 && levels.length > 0;
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !ready) return;
@@ -1002,7 +1015,7 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
       map.setFilter(id, ["all", base, filter] as maplibregl.FilterSpecification);
     }
     // The 3D view shows every floor over the street map, so the street map stays visible.
-    const underground = level < 0 && levels.length > 0 && !threeD;
+    const underground = level < 0 && levels.length > 0 && !raised;
     map.setLayoutProperty("underground-dim", "visibility", underground ? "visible" : "none");
     // Street-level labels and icons clutter an underground floor.
     for (const layer of map.getStyle().layers) {
@@ -1024,15 +1037,17 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
       walking ? 0.2 : underground ? 0.9 : closeIndoor3d ? 0.22 : 0.55,
     );
     // The street part of the trip is not on this floor.
+    // On a street step the ride is over or not yet started: its line must not compete.
+    const streetStep = item?.kind === "street" || item?.kind === "arrive";
     const streetOpacity: maplibregl.ExpressionSpecification = [
       "case",
       ["==", ["get", "mode"], "SUBWAY"],
-      closeIndoor3d ? 0.34 : 1,
+      streetStep ? 0.25 : closeIndoor3d ? 0.34 : 1,
       underground ? 0.3 : closeIndoor3d ? 0.6 : 1,
     ];
     map.setPaintProperty("route", "line-opacity", streetOpacity);
     map.setPaintProperty("route-casing", "line-opacity", streetOpacity);
-  }, [level, ready, levels.length, threeD, closeIndoor3d, walking]);
+  }, [level, ready, levels.length, raised, closeIndoor3d, walking, item?.kind]);
 
   const stationPins = useMemo(
     () =>
@@ -1219,7 +1234,7 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
     (map.getSource("walk-active") as GeoJSONSource | undefined)?.setData({
       type: "FeatureCollection",
       features:
-        pts.length === 0 || (threeD && indoorItem)
+        pts.length === 0 || (raised && indoorItem)
           ? []
           : [
               {
@@ -1236,15 +1251,15 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
     // that would undo the user's own floor choice and pan.
     if (!item) fitted.current = undefined;
     // Fit again when the step or the 3D tilt changes; a theme reload alone does not refit.
-    if (!item || pts.length === 0 || (fitted.current === item && fittedTilt.current === threeD)) {
+    if (!item || pts.length === 0 || (fitted.current === item && fittedTilt.current === raised)) {
       return;
     }
-    const entering3d = threeD && !fittedTilt.current;
-    const pitch = threeD ? (entering3d ? INDOOR_PITCH : map.getPitch()) : 0;
+    const entering3d = raised && !fittedTilt.current;
+    const pitch = raised ? (entering3d ? INDOOR_PITCH : map.getPitch()) : 0;
     fitted.current = item;
-    fittedTilt.current = threeD;
+    fittedTilt.current = raised;
     if (item.level !== null) setLevel(item.level);
-    const indoor = threeD ? indoorItem : undefined;
+    const indoor = raised ? indoorItem : undefined;
     const b = new maplibregl.LngLatBounds(pts[0], pts[0]);
     for (const p of pts) b.extend(p);
     if (indoor) {
@@ -1269,7 +1284,7 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
       : item.kind === "entrance" || item.kind === "arrive" || item.kind === "board"
         ? 17.5
         : 19;
-    let bearing = threeD ? map.getBearing() : 0;
+    let bearing = raised ? map.getBearing() : 0;
     if (entering3d && phone && indoor && bearing === 0) {
       // A long east-west station fits diagonally on a narrow screen.
       const width = (b.getEast() - b.getWest()) * Math.cos((b.getCenter().lat * Math.PI) / 180);
@@ -1300,10 +1315,10 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
       pitch,
       duration: 700,
     });
-  }, [item, indoorItem, ready, threeD]);
+  }, [item, indoorItem, ready, raised]);
 
   const view3d = useMemo(() => {
-    if (!threeD) return;
+    if (!raised) return;
     if (!display) return;
     const { station, routes, floorNames, floors } = display;
     const pins = stationPins
@@ -1318,7 +1333,7 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
           }
         : undefined;
     return buildIndoorScene3d(station, routes, level, pins, floorNames, active, floors.platform);
-  }, [threeD, display, stationPins, item, level]);
+  }, [raised, display, stationPins, item, level]);
 
   // Swap the flat indoor layers for the 3D stack.
   useEffect(() => {
@@ -1327,23 +1342,26 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
     for (const id of FLAT_INDOOR_LAYERS) {
       // On a walkthrough the step card names the exit and the current pin has its label: the
       // sign texts of every other exit only cover the step.
-      const hidden = threeD || (walking && id === "entrance-label");
+      const hidden =
+        raised || (walking && id === "entrance-label") || (outdoor && !OUTDOOR_LAYERS.has(id));
       if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", hidden ? "none" : "visible");
     }
     map.setLayoutProperty("indoor-vertical-label", "text-field", verticalLabel(!walking));
     map.setLayoutProperty("indoor-elevator-label", "text-field", liftLabel(!walking));
-    map.setLayoutProperty("indoor-3d-shade", "visibility", threeD ? "visible" : "none");
+    // Outdoors only the pin of the step shows: the dots of a hidden station path mean nothing.
+    map.setFilter("pins", outdoor ? ["boolean", ["get", "active"], true] : null);
+    map.setLayoutProperty("indoor-3d-shade", "visibility", raised ? "visible" : "none");
     // Keep the raised stack in front of the street-map buildings.
     for (const layer of map.getStyle().layers) {
       if (layer.type === "fill-extrusion") {
-        map.setLayoutProperty(layer.id, "visibility", threeD ? "none" : "visible");
+        map.setLayoutProperty(layer.id, "visibility", raised ? "none" : "visible");
       }
     }
     const indoorFrom = walked.some(({ guide, out }) => guide.poi && !out);
     const indoorTo = walked.some(({ guide, out }) => guide.poi && out);
     map.setFilter(
       "ends",
-      threeD
+      raised
         ? [
             "!",
             [
@@ -1354,11 +1372,11 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
           ]
         : null,
     );
-  }, [threeD, ready, walked, walking]);
+  }, [raised, ready, walked, walking, outdoor]);
   useEffect(() => {
     if (!fitted.current)
-      mapRef.current?.easeTo({ pitch: threeD ? INDOOR_PITCH : 0, duration: 600 });
-  }, [threeD]);
+      mapRef.current?.easeTo({ pitch: raised ? INDOOR_PITCH : 0, duration: 600 });
+  }, [raised]);
 
   const usedLevels = useMemo(
     () => new Set(indoorRoutes.flatMap(({ pathFloors }) => [...pathFloors])),
@@ -1468,7 +1486,8 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
           </div>
         </div>
       )}
-      {(levels.length > 0 || threeD) && (
+      {/* An outdoor step is always flat, so the switch has nothing to show there. */}
+      {(levels.length > 0 || threeD) && !outdoor && (
         <button
           type="button"
           aria-pressed={threeD}
@@ -1518,7 +1537,7 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
           ))}
         </div>
       )}
-      {!threeD && levels.length > 0 && (
+      {!raised && levels.length > 0 && (
         <div
           className={`pointer-events-none absolute top-2 left-2 z-10 max-w-[60%] rounded-lg bg-background/95 px-2.5 py-1.5 text-[11px] shadow-md md:top-3 md:left-3 ${walk ? "max-md:hidden" : ""}`}
         >
