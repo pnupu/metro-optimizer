@@ -13,6 +13,9 @@ apps/web/src/routeTree.gen.ts
 local.db
 local.db-*
 
+# Local state of the agent tools (the task records are in jaru/)
+/.jaru/
+
 # Environment variables
 .env
 .env*.local
