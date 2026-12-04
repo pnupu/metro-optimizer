@@ -1,7 +1,11 @@
 import { cumulative, distance, projectFraction } from "./geo";
 import type { IndoorProps, LngLat, PathStep, PathVertex, StationData } from "./station-types";
 
-const FLOOR_SPACING = 3.4;
+/**
+ * Metres between two floors of the 3D stack. A real floor is about 3.4 m, but at the zoom of a
+ * station that is a few pixels: twice that keeps each floor clear of the next (owner pick, T014).
+ */
+const FLOOR_SPACING = 7;
 const MIN_LEVEL = -20;
 const PLATE_MARGIN = 5;
 const CONTEXT_RADIUS = 20;
