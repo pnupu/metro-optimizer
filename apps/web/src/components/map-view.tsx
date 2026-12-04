@@ -17,14 +17,7 @@ import { ChevronLeft, ChevronRight, DoorOpen, Flag, TrainFront, X } from "lucide
 import { StepIcon } from "@/components/step-icon";
 
 import type { FloorContext, WalkItem } from "@/lib/guidance";
-import {
-  describeStep,
-  exitSign,
-  legLine,
-  levelName,
-  stepChip,
-  trainEndPoint,
-} from "@/lib/guidance";
+import { exitSign, legLine, levelName, stepChip, stepFloors, trainEndPoint } from "@/lib/guidance";
 import type { LngLat, PathStep, StationData } from "@/lib/station-types";
 import {
   buildIndoorScene3d,
@@ -35,6 +28,7 @@ import {
   lowestFloor,
   type Route3d,
   type RoutePin3d,
+  sameStep,
 } from "@/lib/indoor-3d";
 import { distance } from "@/lib/geo";
 import { DATA_VERSION, loadStation, useStationIndex } from "@/lib/stations";
@@ -686,12 +680,23 @@ function addOverlays(map: MlMap, dark: boolean) {
  * True for the pins that belong to the walkthrough item shown now: the floor change itself, or
  * the pin a walk leads to. With no walkthrough every pin has its label.
  */
-function pinActive(item: WalkItem | undefined, point: LngLat, step?: PathStep): boolean {
+function pinActive(
+  item: WalkItem | undefined,
+  stationId: string,
+  /** Where the pin is drawn, and the door or train end that it stands for. */
+  points: LngLat[],
+  step?: PathStep,
+): boolean {
   if (!item) return true;
-  const mode = item.indoorStep?.mode;
-  if (mode && mode !== "walk") return step === item.indoorStep;
-  const targets = mode === "walk" ? item.points.slice(-1) : item.points;
-  return targets.some((p) => distance(p, point) <= 3);
+  const current = item.indoorStep;
+  if (current && current.mode !== "walk") {
+    return !!step && stationId === item.stationId && sameStep(step, current);
+  }
+  // A door, platform or street item is not a floor change: the stairs next to a door wait
+  // for their own step.
+  if (!current && step) return false;
+  const targets = current ? item.points.slice(-1) : item.points;
+  return targets.some((p) => points.some((point) => distance(p, point) <= 3));
 }
 
 /** The icon of a walkthrough item, on the step card. */
@@ -894,6 +899,7 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
           line,
           steps: guide.steps,
           fallbackLevel: [guide.platform.level, guide.entrance.level].find(knownLevel) ?? 0,
+          chip: (step) => stepChip(step, stepFloors(guide, guide.steps.indexOf(step))),
         }));
         const floorNames = floorNames3d(graphs.get(station.id)?.pois ?? []);
         // The floors a rider stands on: both ends of every step, the platform and the door.
@@ -1038,9 +1044,6 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
         const sign = guide.poi
           ? { title: guide.poi.name }
           : exitSign(guide.entrance, out ? "out" : "in");
-        const names = indoorRoutes.find(
-          ({ station }) => station.id === guide.station.id,
-        )?.floorNames;
         const pins: (RoutePin3d & { flatPoint: LngLat; flatOnly?: true; step?: PathStep })[] = [];
         const pin = (
           p: LngLat | undefined,
@@ -1088,17 +1091,14 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
           goalPoint,
           exitPoint ? { pathPoint: [exitPoint[0], exitPoint[1]] } : {},
         );
-        for (const step of guide.steps) {
+        for (const [index, step] of guide.steps.entries()) {
           if (step.mode === "walk" || step.toLevel === step.fromLevel) continue;
           const a = line[step.a];
           if (!a) continue;
           const { fromLevel, toLevel } = step;
           pin(
             [a[0], a[1]],
-            stepChip(step, {
-              platform: guide.platform.level,
-              ...(names ? { names } : {}),
-            }),
+            stepChip(step, stepFloors(guide, index)),
             fromLevel ?? a[2] ?? toLevel,
             "route",
             undefined,
@@ -1107,7 +1107,7 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
         }
         return { stationId: guide.station.id, pins };
       }),
-    [walked, indoorRoutes],
+    [walked],
   );
 
   // Itinerary and in-station paths.
@@ -1140,16 +1140,6 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
     (map.getSource("route") as GeoJSONSource | undefined)?.setData({
       type: "FeatureCollection",
       features,
-    });
-    (map.getSource("pins") as GeoJSONSource | undefined)?.setData({
-      type: "FeatureCollection",
-      features: stationPins.flatMap(({ pins }) =>
-        pins.map(({ flatPoint, text, step }) => ({
-          type: "Feature",
-          properties: { label: text, active: pinActive(item, flatPoint, step) },
-          geometry: { type: "Point", coordinates: flatPoint },
-        })),
-      ),
     });
     const paths: GeoJSON.Feature[] = walked.flatMap(({ line }) => {
       // Split the path by level so each part can show on its own level.
@@ -1191,7 +1181,23 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
       type: "FeatureCollection",
       features: ends,
     });
-  }, [itinerary, guides, walked, stationPins, from, to, ready, level, item]);
+  }, [itinerary, guides, walked, from, to, ready, level]);
+
+  // Station pins; on a walkthrough only the pins of the current step keep their label.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !ready) return;
+    (map.getSource("pins") as GeoJSONSource | undefined)?.setData({
+      type: "FeatureCollection",
+      features: stationPins.flatMap(({ stationId, pins }) =>
+        pins.map(({ flatPoint, point, text, step }) => ({
+          type: "Feature",
+          properties: { label: text, active: pinActive(item, stationId, [flatPoint, point], step) },
+          geometry: { type: "Point", coordinates: flatPoint },
+        })),
+      ),
+    });
+  }, [stationPins, item, ready]);
 
   // Walkthrough: show the current item on its own floor and fit it into view.
   const indoorItem = indoorRoutes.find(({ station }) => item?.stationId === station.id);
@@ -1203,10 +1209,6 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
     const names = indoorRoutes.find(({ station }) => station.id === it.stationId)?.floorNames;
     return { platform: it.platformLevel ?? null, ...(names ? { names } : {}) };
   };
-  const textOf = (it: WalkItem) =>
-    it.indoorStep && it.indoorStep.mode !== "walk"
-      ? describeStep(it.indoorStep, floorsOf(it))
-      : it.text;
   const capital = (text: string) => text.replace(/^the /, "").replace(/^./, (c) => c.toUpperCase());
   const fitted = useRef<WalkItem | undefined>(undefined);
   const fittedTilt = useRef(false);
@@ -1423,10 +1425,10 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
                         : capital(levelName(item.level, floorsOf(item)))}
                 </span>
               </div>
-              <div className="font-medium text-[15px] leading-snug">{textOf(item)}</div>
+              <div className="font-medium text-[15px] leading-snug">{item.text}</div>
               {next && (
                 <div className="mt-0.5 truncate text-muted-foreground text-xs">
-                  Then: {textOf(next)}
+                  Then: {next.text}
                 </div>
               )}
             </div>

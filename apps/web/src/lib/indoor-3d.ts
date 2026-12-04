@@ -1,5 +1,4 @@
 import { cumulative, distance, projectFraction } from "./geo";
-import { stepChip } from "./guidance";
 import type { IndoorProps, LngLat, PathStep, PathVertex, StationData } from "./station-types";
 
 const FLOOR_SPACING = 3.4;
@@ -60,11 +59,22 @@ export interface Route3d {
   line: PathVertex[];
   steps: PathStep[];
   fallbackLevel: number;
+  /** The map label of a floor change of this route, in the words of the step card. */
+  chip?: (step: PathStep) => string;
 }
+
+/** Steps are rebuilt when station data loads: compare them by value, not by identity. */
+export const sameStep = (a: PathStep, b: PathStep) =>
+  a.mode === b.mode &&
+  a.a === b.a &&
+  a.b === b.b &&
+  a.fromLevel === b.fromLevel &&
+  a.toLevel === b.toLevel;
 
 interface RouteSection {
   points: LevelPoint[];
   step?: PathStep;
+  chip?: Route3d["chip"];
   /** A shaft between the real walk-in and walk-out points of an OSM point lift. */
   shaft?: [LevelPoint, LevelPoint];
 }
@@ -231,6 +241,12 @@ const connector = ({ kind }: IndoorProps) =>
   kind === "escalator" || kind === "stairs" || kind === "elevator";
 
 const outlineKinds = new Set(["platform", "room", "area", "corridor-area"]);
+const stepNames = {
+  stairs: "Stairs",
+  escalator: "Escalator",
+  elevator: "Lift",
+  level: "Floor change",
+};
 
 export function buildIndoorScene3d(
   station: StationData,
@@ -245,7 +261,11 @@ export function buildIndoorScene3d(
   const lifts = features.flatMap(({ geometry, properties }) =>
     geometry.type === "Point" && properties.kind === "elevator" ? [geometry.coordinates] : [],
   );
-  const sections = routes.flatMap((route) => routeSections3d(route, lifts));
+  const sections = routes.flatMap((route) =>
+    routeSections3d(route, lifts).map((section): RouteSection =>
+      route.chip ? { ...section, chip: route.chip } : section,
+    ),
+  );
   const floorPoints = new Map<number, LngLat[]>();
   const floorSegments = new Map<number, [LngLat, LngLat][]>();
   const remember = (level: number, p: LngLat) => {
@@ -346,8 +366,8 @@ export function buildIndoorScene3d(
       anchors,
     });
   }
-  const route = sections.map(({ points, step, shaft }) => {
-    const onStep = active?.step != null && step === active.step;
+  const route = sections.map(({ points, step, shaft, chip }) => {
+    const onStep = active?.step != null && step != null && sameStep(step, active.step);
     const mode = step?.mode;
     const from = step?.fromLevel;
     const to = step?.toLevel;
@@ -356,13 +376,15 @@ export function buildIndoorScene3d(
       knownLevel(from) &&
       knownLevel(to) &&
       from !== to;
-    if (step && mode !== "walk" && knownLevel(from) && knownLevel(to) && from !== to) {
+    if (step && mode && mode !== "walk" && knownLevel(from) && knownLevel(to) && from !== to) {
       const a = shaft?.[0] ?? points[0]!;
       const b = shaft?.[1] ?? points.at(-1)!;
       const p = points.length > 2 && !shaft ? points[Math.floor(points.length / 2)]! : undefined;
       labels.push({
         kind: onStep ? "active" : "route",
-        text: stepChip(step, { names: floorNames, platform: platform ?? null }),
+        text:
+          chip?.(step) ??
+          `${stepNames[mode]} ${to > from ? "↑" : "↓"} ${floorLabel3d(to, floorNames, platform)}`,
         anchors: [raised(p ?? atLevel(mix(xy(a), xy(b), 0.5), (a[2] + b[2]) / 2))],
       });
     }

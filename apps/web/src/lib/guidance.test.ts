@@ -9,6 +9,8 @@ import {
   levelName,
   reverseSteps,
   stepChip,
+  stepFloors,
+  stepTexts,
   tidySteps,
   trainPosition,
   walkthrough,
@@ -268,6 +270,50 @@ describe("guideItinerary", () => {
     const [g] = guideItinerary([leg("999")], "fastest", lookup);
     expect(g?.alight).toBeUndefined();
     expect(g?.trainEnd).toBeUndefined();
+  });
+});
+
+describe("stepFloors", () => {
+  test("only the platform end of a path says platform: a mall floor can reuse the level", () => {
+    // Out of a platform on −1: up to the street, then down to a shop floor that is also −1.
+    const steps: PathStep[] = [
+      { mode: "walk", fromLevel: -1, toLevel: -1, meters: 20, seconds: 15, a: 0, b: 1 },
+      { mode: "escalator", fromLevel: -1, toLevel: 0, meters: 10, seconds: 12, a: 1, b: 2 },
+      { mode: "walk", fromLevel: 0, toLevel: 0, meters: 40, seconds: 30, a: 2, b: 3 },
+      { mode: "escalator", fromLevel: 0, toLevel: -1, meters: 10, seconds: 12, a: 3, b: 4 },
+    ];
+    const guide = {
+      station,
+      platform,
+      entrance: station.entrances[0] as StationData["entrances"][number],
+      path: { ...path("west", 0.05, 60), steps, line: [] },
+      steps,
+      line: [],
+      direction: "out" as const,
+      trainPosition: 0.1,
+      alongAxis: true,
+      profile: "fastest" as const,
+      fallback: false,
+      uncertain: false,
+    };
+    expect(stepFloors(guide, 0).platform).toBe(-1);
+    expect(stepFloors(guide, 1).platform).toBe(-1);
+    expect(stepFloors(guide, 3).platform).toBeNull();
+    expect(
+      stepFloors({ ...guide, direction: "in", steps: reverseSteps(steps, 5) }, 0).platform,
+    ).toBeNull();
+    expect(stepTexts(guide)).toEqual([
+      "Walk 20 m to the escalator",
+      "Take the escalator up to street level",
+      "Walk 40 m to the escalator",
+      "Take the escalator down 1 floor",
+    ]);
+    // Into the station the same floors read the other way: the last change reaches the platform.
+    const into = { ...guide, direction: "in" as const, steps: reverseSteps(steps, 5) };
+    expect(stepTexts(into).filter((t) => t.startsWith("Take"))).toEqual([
+      "Take the escalator up to street level",
+      "Take the escalator down to the platform",
+    ]);
   });
 });
 

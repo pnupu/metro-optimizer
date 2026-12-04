@@ -24,6 +24,7 @@ import type {
   StationPath,
 } from "./station-types";
 import { ELEVATOR_SECONDS } from "./station-types";
+import { floorNames3d } from "./indoor-3d";
 import { cheapest, type GraphPoi, pathTo, search, type WalkGraph } from "./walk-graph";
 
 export type TrainEnd = "front" | "middle" | "back";
@@ -50,6 +51,8 @@ export interface StationGuide {
   alongAxis: boolean;
   /** Set when the path goes straight to (or comes from) a shop or place inside the building. */
   poi?: GraphPoi;
+  /** Floor names on the building's own signs, when the station's walking network is loaded. */
+  floorNames?: ReadonlyMap<number, string>;
 }
 
 export interface MetroGuide {
@@ -166,6 +169,7 @@ function guideFor(
   walkLine: LngLat[],
   direction: "in" | "out",
   travel: number | undefined,
+  graph?: WalkGraph,
 ): StationGuide | undefined {
   // Each direction has its own platform: never guess, a wrong one flips the train end.
   const platform =
@@ -210,6 +214,7 @@ function guideFor(
     profile,
     fallback: choice.fallback,
     uncertain: steps.some((s) => s.mode === "level"),
+    ...(graph ? { floorNames: floorNames3d(graph.pois) } : {}),
   };
 }
 
@@ -291,6 +296,9 @@ export function guideToPoi(
   if (result.outdoorMeters > MAX_OUTDOOR_METERS || result.meters > MAX_INDOOR_METERS)
     return undefined;
   const fallback = false;
+  // The shop's own floor name wins where two buildings name one level differently.
+  const floorNames = floorNames3d(graph.pois);
+  if (poi.floor && poi.level !== null) floorNames.set(poi.level, poi.floor);
   // The search runs from where you start, so the line is already in walking order.
   const line = result.line;
   const touch = (direction === "out" ? line[0] : line.at(-1)) as PathVertex;
@@ -328,6 +336,7 @@ export function guideToPoi(
     fallback,
     uncertain: result.steps.some((s) => s.mode === "level"),
     poi,
+    floorNames,
   };
 }
 
@@ -373,7 +382,15 @@ export function guideItinerary(
       // Street side: the walk to the station, else the stop where the previous ride ends.
       const arrive = before ? before.to : leg.from;
       const walk = before?.mode === "WALK" ? legLine(before) : [[arrive.lon, arrive.lat] as LngLat];
-      const g = guideFor(boardStation, leg.from, profile, walk, "in", travelBearing(line, "start"));
+      const g = guideFor(
+        boardStation,
+        leg.from,
+        profile,
+        walk,
+        "in",
+        travelBearing(line, "start"),
+        ends?.graph(boardStation.id),
+      );
       if (g) {
         guide.board = g;
         guide.boardEnd = endOf(g.trainPosition);
@@ -406,7 +423,15 @@ export function guideItinerary(
     } else if (alightStation && after?.mode !== "SUBWAY") {
       const leave = after ? after.from : leg.to;
       const walk = after?.mode === "WALK" ? legLine(after) : [[leave.lon, leave.lat] as LngLat];
-      const g = guideFor(alightStation, leg.to, profile, walk, "out", travelBearing(line, "end"));
+      const g = guideFor(
+        alightStation,
+        leg.to,
+        profile,
+        walk,
+        "out",
+        travelBearing(line, "end"),
+        ends?.graph(alightStation.id),
+      );
       if (g) {
         guide.alight = g;
         guide.trainEnd = endOf(g.trainPosition);
@@ -515,8 +540,8 @@ export function tidySteps(steps: PathStep[]): PathStep[] {
     const last = merged.at(-1);
     const landing = last?.mode === "walk" ? last : undefined;
     const before = landing ? merged.at(-2) : last;
-    // Two lifts a few metres apart are two rides: join lift steps only when nothing is between.
-    const gap = s.mode === "elevator" ? 2 : LANDING_METERS;
+    // Two lifts with a walk between them are two rides: join lift steps only with no walk at all.
+    const gap = s.mode === "elevator" ? 0 : LANDING_METERS;
     if (
       climbs(s) &&
       before &&
@@ -563,9 +588,24 @@ export function describeWalk(points: LngLat[], meters: number, target: string): 
   return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
 }
 
+/**
+ * The floor words for one step of a station path. Only the steps at the platform end of the path
+ * know the platform floor: a joined building can use the same level number for another floor.
+ */
+export function stepFloors(guide: StationGuide, index: number): FloorContext {
+  const climb = (s: PathStep) => s.mode !== "walk" && s.fromLevel !== s.toLevel;
+  const atPlatform =
+    guide.direction === "in"
+      ? index >= guide.steps.findLastIndex(climb)
+      : !guide.steps.some(climb) || index <= guide.steps.findIndex(climb);
+  return {
+    platform: atPlatform ? guide.platform.level : null,
+    ...(guide.floorNames ? { names: guide.floorNames } : {}),
+  };
+}
+
 /** One sentence for each step of a station path, in walking order. */
-export function stepTexts(guide: StationGuide, ctx: FloorContext = {}): string[] {
-  const floors = { platform: guide.platform.level, ...ctx };
+export function stepTexts(guide: StationGuide): string[] {
   // Say where each walk leads: the next floor change, the platform, or the exit.
   const target = (next: PathStep | undefined) => {
     if (!next) return guide.direction === "in" ? "the platform" : entranceShort(guide.entrance);
@@ -584,7 +624,7 @@ export function stepTexts(guide: StationGuide, ctx: FloorContext = {}): string[]
           s.meters,
           target(guide.steps[i + 1]),
         )
-      : describeStep(s, floors),
+      : describeStep(s, stepFloors(guide, i)),
   );
 }
 
@@ -635,7 +675,7 @@ export interface WalkItem {
   /** The station and surveyed path used to draw this item in the indoor map. */
   stationId?: string;
   indoorStep?: PathStep;
-  /** The platform floor of the station path, for the floor names of this item. */
+  /** The platform floor, on the items at the platform end of the path (see `stepFloors`). */
   platformLevel?: number | null;
 }
 
@@ -663,6 +703,7 @@ export function walkthrough(guide: StationGuide, trainEnd?: TrainEnd, toward?: s
     points: span(s.a, s.b),
     kind: s.mode,
     indoorStep: s,
+    platformLevel: stepFloors(guide, i).platform ?? null,
   }));
   const platform: WalkItem = {
     text:
@@ -674,6 +715,7 @@ export function walkthrough(guide: StationGuide, trainEnd?: TrainEnd, toward?: s
     level: guide.platform.level,
     points: platformPoints,
     kind: "platform",
+    platformLevel: guide.platform.level,
   };
   const door: WalkItem = guide.poi
     ? {
@@ -692,6 +734,6 @@ export function walkthrough(guide: StationGuide, trainEnd?: TrainEnd, toward?: s
         kind: "entrance",
       };
   return (guide.direction === "in" ? [door, ...steps, platform] : [platform, ...steps, door]).map(
-    (item) => ({ ...item, stationId: guide.station.id, platformLevel: guide.platform.level }),
+    (item) => ({ ...item, stationId: guide.station.id }),
   );
 }
