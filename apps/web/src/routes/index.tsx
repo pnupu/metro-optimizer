@@ -59,52 +59,49 @@ function Planner() {
   const [editing, setEditing] = useState(false);
   const compact = !!from && !!to && !editing;
   // The summary line and the form replace each other: keep the keyboard focus in the panel.
+  // A route choice also closes the form, but there the route detail takes the focus.
   const formRef = useRef<HTMLDivElement>(null);
   const summaryRef = useRef<HTMLButtonElement>(null);
   const wasCompact = useRef(compact);
+  const closedByRoute = useRef(false);
   useEffect(() => {
     if (wasCompact.current === compact) return;
     wasCompact.current = compact;
-    if (window.innerWidth >= 768) return;
+    const byRoute = closedByRoute.current;
+    closedByRoute.current = false;
+    if (byRoute || window.innerWidth >= 768) return;
     const active = document.activeElement;
     const lost = !active || active === document.body;
     if (compact && (lost || formRef.current?.contains(active))) summaryRef.current?.focus();
     else if (!compact && lost) formRef.current?.focus();
   }, [compact]);
-  // A vertical swipe on the top of the panel makes it larger or smaller (phone layout only).
+  // A vertical swipe on the handle makes the panel larger or smaller. The handle captures the
+  // pointer, so the swipe can end over the map.
   const swipeY = useRef<number | null>(null);
-  const swipedAt = useRef(Number.NEGATIVE_INFINITY);
-  const swipe = {
-    onPointerDown: (e: React.PointerEvent) => {
-      if (window.innerWidth >= 768) return;
+  const swiped = useRef(false);
+  const handle = {
+    onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
       swipeY.current = e.clientY;
-      // A press on the handle or the title follows the finger off the panel at once. A press on a
-      // header button waits for a real drag (below), so that a tap still reaches that button.
-      const button = (e.target as Element).closest("button");
-      if (!button || button === e.currentTarget) e.currentTarget.setPointerCapture(e.pointerId);
-    },
-    onPointerMove: (e: React.PointerEvent) => {
-      // Capture only a swipe, so that a tap with some finger drift still reaches the button.
-      const el = e.currentTarget;
-      if (swipeY.current !== null && Math.abs(e.clientY - swipeY.current) >= 30) {
-        if (!el.hasPointerCapture(e.pointerId)) el.setPointerCapture(e.pointerId);
-      }
+      swiped.current = false;
+      e.currentTarget.setPointerCapture(e.pointerId);
     },
     onPointerUp: (e: React.PointerEvent) => {
       const dy = swipeY.current === null ? 0 : e.clientY - swipeY.current;
       swipeY.current = null;
       if (Math.abs(dy) < 30) return;
-      swipedAt.current = e.timeStamp;
+      swiped.current = true;
       setSheet((s) => (dy < 0 ? (s === "min" ? "half" : "full") : s === "full" ? "half" : "min"));
     },
     onPointerCancel: () => {
       swipeY.current = null;
     },
-    // A swipe is not also a tap: drop the click that the end of the swipe fires.
-    onClickCapture: (e: React.MouseEvent) => {
-      if (e.timeStamp - swipedAt.current > 500) return;
-      e.preventDefault();
-      e.stopPropagation();
+    onClick: (e: React.MouseEvent) => {
+      // A swipe is not also a tap. A keyboard click (detail 0) has no pointer gesture.
+      if (swiped.current && e.detail !== 0) {
+        swiped.current = false;
+        return;
+      }
+      setSheet((s) => (s === "min" ? "half" : s === "half" ? "full" : "min"));
     },
   };
 
@@ -222,7 +219,7 @@ function Planner() {
       </div>
 
       <aside
-        className={`absolute inset-x-0 bottom-0 z-20 flex flex-col rounded-t-2xl border-t bg-background shadow-[0_-8px_30px_rgba(0,0,0,0.18)] transition-[max-height,height] duration-300 md:static md:order-1 md:h-svh md:max-h-none md:rounded-none md:border-t-0 md:border-r md:shadow-none ${
+        className={`absolute inset-x-0 bottom-0 z-20 flex flex-col rounded-t-2xl border-t bg-background shadow-[0_-8px_30px_rgba(0,0,0,0.18)] transition-[max-height] duration-300 md:static md:order-1 md:h-svh md:max-h-none md:rounded-none md:border-t-0 md:border-r md:shadow-none ${
           // On a phone the walkthrough has the whole screen: its step card replaces this panel.
           walk ? "max-md:hidden" : ""
         } ${
@@ -236,15 +233,14 @@ function Planner() {
       >
         <button
           type="button"
-          {...swipe}
-          className="mx-auto flex h-7 w-full shrink-0 touch-none items-center justify-center md:hidden"
+          {...handle}
+          className="mx-auto flex h-8 w-full shrink-0 touch-none items-center justify-center md:hidden"
           aria-label={sheet === "full" ? "Make the panel smaller" : "Make the panel larger"}
-          onClick={() => setSheet((s) => (s === "min" ? "half" : s === "half" ? "full" : "min"))}
         >
           <span className="h-1.5 w-10 rounded-full bg-muted-foreground/40" />
         </button>
         <div className="shrink-0 px-3 pb-2 md:pt-3">
-          <div {...swipe} className="mb-2 flex items-center justify-between max-md:touch-none">
+          <div className="mb-2 flex items-center justify-between">
             <h1 className="font-semibold text-base">
               <span className="mr-1.5 inline-grid size-6 place-items-center rounded bg-[#ff6319] font-bold text-sm text-white">
                 M
@@ -323,7 +319,7 @@ function Planner() {
               <button
                 type="button"
                 aria-label="Swap start and destination"
-                className="absolute top-1/2 right-0 grid size-10 -translate-y-1/2 place-items-center rounded-full border bg-background shadow hover:bg-muted md:right-[-2px] md:size-7 md:translate-x-1/2 md:pointer-coarse:size-10"
+                className="absolute top-1/2 right-0 grid size-10 -translate-y-1/2 place-items-center rounded-full border bg-background shadow hover:bg-muted md:right-[-2px] md:size-7 md:translate-x-1/2"
                 onClick={() => set({ from: params.to, to: params.from })}
               >
                 <ArrowUpDown className="size-3.5" />
@@ -429,6 +425,7 @@ function Planner() {
                     nameOf={nameOf}
                     onSelect={() => {
                       setSelected(i);
+                      if (editing) closedByRoute.current = true;
                       setEditing(false);
                       setSheet("full");
                     }}
