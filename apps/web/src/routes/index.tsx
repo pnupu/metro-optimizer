@@ -54,26 +54,39 @@ function Planner() {
   const [walk, setWalk] = useState<{ items: WalkItem[]; index: number }>();
   const [sheet, setSheet] = useState<Sheet>("half");
   const [about, setAbout] = useState(false);
-  // On a phone a planned trip shows as one line, so the routes get the room. A tap opens the form.
+  // On a phone a planned trip shows as one line, so the routes get the room. A tap opens the form;
+  // "Done" or a route choice closes it.
   const [editing, setEditing] = useState(false);
-  useEffect(() => setEditing(false), [params.from, params.to]);
   const compact = !!from && !!to && !editing;
-  // A vertical swipe on the top of the panel makes it larger or smaller.
+  // The summary line and the form replace each other: keep the keyboard focus in the panel.
+  const formRef = useRef<HTMLDivElement>(null);
+  const summaryRef = useRef<HTMLButtonElement>(null);
+  const wasCompact = useRef(compact);
+  useEffect(() => {
+    if (wasCompact.current === compact) return;
+    wasCompact.current = compact;
+    if (window.innerWidth >= 768) return;
+    const active = document.activeElement;
+    const lost = !active || active === document.body;
+    if (compact && (lost || formRef.current?.contains(active))) summaryRef.current?.focus();
+    else if (!compact && lost) formRef.current?.focus();
+  }, [compact]);
+  // A vertical swipe on the top of the panel makes it larger or smaller (phone layout only).
   const swipeY = useRef<number | null>(null);
-  const swiped = useRef(false);
+  const swipedAt = useRef(Number.NEGATIVE_INFINITY);
   const swipe = {
     onPointerDown: (e: React.PointerEvent) => {
+      if (window.innerWidth >= 768) return;
       swipeY.current = e.clientY;
-      swiped.current = false;
       // A press on the handle or the title follows the finger off the panel at once. A press on a
       // header button waits for a real drag (below), so that a tap still reaches that button.
       const button = (e.target as Element).closest("button");
       if (!button || button === e.currentTarget) e.currentTarget.setPointerCapture(e.pointerId);
     },
     onPointerMove: (e: React.PointerEvent) => {
-      // Capture only a real drag, so that a tap still reaches the buttons in the header.
+      // Capture only a swipe, so that a tap with some finger drift still reaches the button.
       const el = e.currentTarget;
-      if (swipeY.current !== null && Math.abs(e.clientY - swipeY.current) > 8) {
+      if (swipeY.current !== null && Math.abs(e.clientY - swipeY.current) >= 30) {
         if (!el.hasPointerCapture(e.pointerId)) el.setPointerCapture(e.pointerId);
       }
     },
@@ -81,16 +94,15 @@ function Planner() {
       const dy = swipeY.current === null ? 0 : e.clientY - swipeY.current;
       swipeY.current = null;
       if (Math.abs(dy) < 30) return;
-      swiped.current = true;
+      swipedAt.current = e.timeStamp;
       setSheet((s) => (dy < 0 ? (s === "min" ? "half" : "full") : s === "full" ? "half" : "min"));
     },
     onPointerCancel: () => {
       swipeY.current = null;
     },
-    // A swipe is not also a tap.
+    // A swipe is not also a tap: drop the click that the end of the swipe fires.
     onClickCapture: (e: React.MouseEvent) => {
-      if (!swiped.current) return;
-      swiped.current = false;
+      if (e.timeStamp - swipedAt.current > 500) return;
       e.preventDefault();
       e.stopPropagation();
     },
@@ -210,7 +222,7 @@ function Planner() {
       </div>
 
       <aside
-        className={`absolute inset-x-0 bottom-0 z-20 flex flex-col rounded-t-2xl border-t bg-background shadow-[0_-8px_30px_rgba(0,0,0,0.18)] transition-[max-height] duration-300 md:static md:order-1 md:h-svh md:max-h-none md:rounded-none md:border-t-0 md:border-r md:shadow-none ${
+        className={`absolute inset-x-0 bottom-0 z-20 flex flex-col rounded-t-2xl border-t bg-background shadow-[0_-8px_30px_rgba(0,0,0,0.18)] transition-[max-height,height] duration-300 md:static md:order-1 md:h-svh md:max-h-none md:rounded-none md:border-t-0 md:border-r md:shadow-none ${
           // On a phone the walkthrough has the whole screen: its step card replaces this panel.
           walk ? "max-md:hidden" : ""
         } ${
@@ -262,8 +274,10 @@ function Planner() {
               </button>
             </div>
           </div>
+          {/* `from && to` again only narrows the types: `compact` includes them. */}
           {compact && from && to && (
             <button
+              ref={summaryRef}
               type="button"
               className="flex w-full items-center gap-2 rounded-md border px-3 py-2 text-left md:hidden"
               onClick={() => {
@@ -286,7 +300,11 @@ function Planner() {
               <Pencil className="size-4 shrink-0 text-muted-foreground" />
             </button>
           )}
-          <div className={compact ? "max-md:hidden" : ""}>
+          <div
+            ref={formRef}
+            tabIndex={-1}
+            className={`outline-none ${compact ? "max-md:hidden" : ""}`}
+          >
             <div
               className="relative space-y-1.5 max-md:pr-12"
               // On a phone the keyboard covers the bottom of the screen: the suggestions need the
@@ -305,7 +323,7 @@ function Planner() {
               <button
                 type="button"
                 aria-label="Swap start and destination"
-                className="absolute top-1/2 right-0 grid size-10 -translate-y-1/2 place-items-center rounded-full border bg-background shadow hover:bg-muted md:right-[-2px] md:size-7 md:translate-x-1/2"
+                className="absolute top-1/2 right-0 grid size-10 -translate-y-1/2 place-items-center rounded-full border bg-background shadow hover:bg-muted md:right-[-2px] md:size-7 md:translate-x-1/2 md:pointer-coarse:size-10"
                 onClick={() => set({ from: params.to, to: params.from })}
               >
                 <ArrowUpDown className="size-3.5" />
@@ -358,6 +376,15 @@ function Planner() {
                   onChange={(e) => set({ at: e.target.value || undefined })}
                 />
               )}
+              {editing && from && to && (
+                <button
+                  type="button"
+                  className="ml-auto h-10 rounded-md bg-[#ff6319] px-4 font-medium text-sm text-white md:hidden"
+                  onClick={() => setEditing(false)}
+                >
+                  Done
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -402,6 +429,7 @@ function Planner() {
                     nameOf={nameOf}
                     onSelect={() => {
                       setSelected(i);
+                      setEditing(false);
                       setSheet("full");
                     }}
                   />
