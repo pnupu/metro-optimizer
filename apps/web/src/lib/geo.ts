@@ -83,7 +83,8 @@ export interface Turn {
 
 /**
  * The real turns of a walked line. Hand-drawn indoor ways have small jogs: only legs of
- * `minLeg` meters or more count, and a turn is a change of 45° or more between two such legs.
+ * `minLeg` meters or more count (half of that for the first and the last leg), and a turn is a
+ * change of 45° or more between two such legs.
  */
 export function turns(line: LngLat[], minLeg = 8, tolerance = 3): Turn[] {
   const origin = line[0];
@@ -128,7 +129,9 @@ export function turns(line: LngLat[], minLeg = 8, tolerance = 3): Turn[] {
     const [ax, ay] = simple[i - 1] as readonly [number, number];
     const [bx, by] = simple[i] as readonly [number, number];
     const length = Math.hypot(bx - ax, by - ay);
-    if (length >= minLeg) {
+    // The first and the last leg can be short and real: a few steps from an escalator to a corner.
+    const end = i === 1 || i === simple.length - 1;
+    if (length >= (end ? minLeg / 2 : minLeg)) {
       const heading = (Math.atan2(bx - ax, by - ay) * 180) / Math.PI;
       if (previous) {
         const change = ((heading - previous.heading + 540) % 360) - 180;

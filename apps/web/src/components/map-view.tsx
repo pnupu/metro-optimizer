@@ -1396,6 +1396,8 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
     ? [...new Set([...routedFloors, level])].toSorted((a, b) => b - a)
     : levels;
   const next = walk?.items[walk.index + 1];
+  // With two stations in view, a level number is the platform of only one of them.
+  const pickerPlatform = indoorItem || nearby.length < 2 ? display?.floors.platform : undefined;
 
   return (
     <div className="relative h-full w-full">
@@ -1412,20 +1414,23 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
             <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-full bg-[#ff6319]/10 text-[#c2410c] dark:text-[#ff8a50]">
               <ItemIcon kind={item.kind} />
             </span>
-            <div className="min-w-0 flex-1" aria-live="polite">
-              <div className="text-muted-foreground text-xs">
-                Step {walk.index + 1} of {walk.items.length} ·{" "}
-                <span className="font-semibold text-[#c2410c] dark:text-[#ff8a50]">
-                  {item.kind === "ride"
-                    ? "On board"
-                    : item.kind === "board"
-                      ? "Boarding"
-                      : item.level === null
-                        ? "Floor unknown"
-                        : capital(levelName(item.level, floorsOf(item)))}
-                </span>
+            <div className="min-w-0 flex-1">
+              {/* Only the step itself is read out; the "Then" line would repeat on each press. */}
+              <div aria-live="polite">
+                <div className="text-muted-foreground text-xs">
+                  Step {walk.index + 1} of {walk.items.length} ·{" "}
+                  <span className="font-semibold text-[#c2410c] dark:text-[#ff8a50]">
+                    {item.kind === "ride"
+                      ? "On board"
+                      : item.kind === "board"
+                        ? "Boarding"
+                        : item.level === null
+                          ? "Floor unknown"
+                          : capital(levelName(item.level, floorsOf(item)))}
+                  </span>
+                </div>
+                <div className="font-medium text-[15px] leading-snug">{item.text}</div>
               </div>
-              <div className="font-medium text-[15px] leading-snug">{item.text}</div>
               {next && (
                 <div className="mt-0.5 truncate text-muted-foreground text-xs">
                   Then: {next.text}
@@ -1502,7 +1507,7 @@ export function MapView({ itinerary, guides, graphs, from, to, walk, onWalk }: P
                 l === level ? "bg-[#ff6319] text-white" : "hover:bg-muted"
               }`}
             >
-              {floorLabel3d(l, display?.floorNames, display?.floors.platform)}
+              {floorLabel3d(l, display?.floorNames, pickerPlatform)}
               {usedLevels.has(l) && l !== level && (
                 <span
                   className="absolute top-1 right-1 size-1.5 rounded-full bg-[#ff6319]"

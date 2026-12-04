@@ -24,6 +24,12 @@ describe("turns", () => {
     const found = turns([at(0, 0), at(30, 0), at(34, 4), at(34, 30)]);
     expect(found.map((t) => t.side)).toEqual(["left"]);
   });
+  test("a short first or last leg before a corner still gives the turn", () => {
+    expect(turns([at(0, 0), at(5, 0), at(5, -40)]).map((t) => t.side)).toEqual(["right"]);
+    expect(turns([at(0, 0), at(40, 0), at(40, 6)]).map((t) => t.side)).toEqual(["left"]);
+    // A jog of 3 m at the start is no leg.
+    expect(turns([at(0, 0), at(3, 0), at(3, -40)])).toEqual([]);
+  });
   test("a gentle bend is not a turn", () => {
     expect(turns([at(0, 0), at(30, 0), at(60, 12)])).toEqual([]);
   });

@@ -456,7 +456,12 @@ export function floorRef(level: number, ctx: FloorContext): string | undefined {
 }
 
 /** "1 floor", "3 floors"; OSM maps a mezzanine as a half level. */
-const floorCount = (n: number) => (n === 0.5 ? "half a floor" : `${n} floor${n === 1 ? "" : "s"}`);
+const floorCount = (n: number) =>
+  n % 1 === 0.5
+    ? n < 1
+      ? "half a floor"
+      : `${Math.floor(n)} and a half floors`
+    : `${n} floor${n === 1 ? "" : "s"}`;
 
 /**
  * A floor in words. No station sign shows an OSM level number, so a floor is the street, the
@@ -464,10 +469,11 @@ const floorCount = (n: number) => (n === 0.5 ? "half a floor" : `${n} floor${n =
  */
 export function levelName(level: number | null, ctx: FloorContext = {}): string {
   if (level === null) return "another level";
+  // The platform first: at a surface station it is on level 0, and a rider looks for the train.
+  if (level === ctx.platform) return "the platform level";
   const name = floorRef(level, ctx);
   if (name) return `floor ${name}`;
   if (level === 0) return "street level";
-  if (level === ctx.platform) return "the platform level";
   return `${floorCount(Math.abs(level))} ${level < 0 ? "below" : "above"} street`;
 }
 
@@ -475,10 +481,10 @@ export function levelName(level: number | null, ctx: FloorContext = {}): string 
 function climbTarget(s: PathStep, ctx: FloorContext, short: boolean): string {
   const { fromLevel, toLevel } = s;
   if (toLevel === null) return short ? "" : " to another level";
+  if (toLevel === ctx.platform) return short ? " platform" : " to the platform";
   const name = floorRef(toLevel, ctx);
   if (name) return short ? ` ${name}` : ` to floor ${name}`;
   if (toLevel === 0) return short ? " street" : " to street level";
-  if (toLevel === ctx.platform) return short ? " platform" : " to the platform";
   if (fromLevel === null) return short ? "" : ` to ${levelName(toLevel, ctx)}`;
   return fromLevel === toLevel ? "" : ` ${floorCount(Math.abs(toLevel - fromLevel))}`;
 }
@@ -532,7 +538,8 @@ const climbs = (s: PathStep): s is PathStep & { fromLevel: number; toLevel: numb
 
 /**
  * The steps a rider acts on: the flights of one stairwell (or one escalator bank, or one lift
- * ride) become one step, and walks of a few metres disappear. The indices still cover the line.
+ * ride) become one step, and walks of a few metres disappear. A joined step covers its landings;
+ * the line under a dropped walk belongs to no step.
  */
 export function tidySteps(steps: PathStep[]): PathStep[] {
   const merged: PathStep[] = [];
@@ -580,11 +587,15 @@ export function describeWalk(points: LngLat[], meters: number, target: string): 
   }
   const parts: string[] = [];
   let done = 0;
+  let said = 0;
   for (const turn of found) {
-    parts.push(`walk ${walkMeters((turn.at - done) * scale)} m, turn ${turn.side}`);
+    const part = walkMeters((turn.at - done) * scale);
+    parts.push(`walk ${part} m, turn ${turn.side}`);
     done = turn.at;
+    said += part;
   }
-  const text = `${parts.join(", ")}, then walk ${walkMeters((length - done) * scale)} m${to}`;
+  // The parts add up to the step length that the step list shows.
+  const text = `${parts.join(", ")}, then walk ${Math.max(5, total - said)} m${to}`;
   return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
 }
 
@@ -699,8 +710,12 @@ export function walkthrough(guide: StationGuide, trainEnd?: TrainEnd, toward?: s
   const steps: WalkItem[] = guide.steps.map((s, i) => ({
     text: texts[i] as string,
     level: level(s),
-    // A floor change is its own flights, or one point: never the walks on each side of it.
-    points: span(s.a, s.b),
+    // A floor change is its own flights, or one point: not the walks on each side of it. Only
+    // a change with an unknown floor keeps them, because the 3D view has no ramp to show for it.
+    points:
+      s.mode !== "walk" && s.a === s.b && (s.fromLevel === null || s.toLevel === null)
+        ? span(s.a - 1, s.b + 1)
+        : span(s.a, s.b),
     kind: s.mode,
     indoorStep: s,
     platformLevel: stepFloors(guide, i).platform ?? null,

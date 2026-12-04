@@ -183,6 +183,12 @@ describe("steps", () => {
     expect(levelName(-2, { platform: -4 })).toBe("2 floors below street");
     expect(levelName(1)).toBe("1 floor above street");
     expect(levelName(0.5)).toBe("half a floor above street");
+    expect(levelName(-1.5)).toBe("1 and a half floors below street");
+    // A surface station: the platform is on level 0, and the rider looks for the train.
+    expect(levelName(0, { platform: 0 })).toBe("the platform level");
+    expect(describeStep(flight("escalator", 1, 0, 0), { platform: 0 })).toBe(
+      "Take the escalator down to the platform",
+    );
     expect(levelName(1, { names })).toBe("floor K1");
     expect(describeStep(flight("escalator", 0, 1, 0), { names })).toBe(
       "Take the escalator up to floor K1",
