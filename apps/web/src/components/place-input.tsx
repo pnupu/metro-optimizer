@@ -92,7 +92,7 @@ export function PlaceInput({ label, value, onChange, allowLocate }: Props) {
           aria-expanded={open && matches.length > 0}
           aria-controls={listId}
           aria-autocomplete="list"
-          className="h-10 min-w-0 flex-1 bg-transparent text-sm outline-none pointer-coarse:h-11"
+          className="h-10 min-w-0 flex-1 bg-transparent text-base outline-none pointer-coarse:h-11 md:pointer-fine:text-sm"
           placeholder="Address, place or stop"
           value={text}
           autoComplete="off"

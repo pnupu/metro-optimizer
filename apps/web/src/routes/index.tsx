@@ -1,6 +1,6 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { ArrowUpDown, ChevronDown, ChevronUp, Info, Loader2, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { ArrowUpDown, ChevronDown, ChevronUp, Info, Loader2, Pencil, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 
 import { ItineraryDetail, ItinerarySummary, stationIdOf } from "@/components/itinerary";
@@ -54,6 +54,47 @@ function Planner() {
   const [walk, setWalk] = useState<{ items: WalkItem[]; index: number }>();
   const [sheet, setSheet] = useState<Sheet>("half");
   const [about, setAbout] = useState(false);
+  // On a phone a planned trip shows as one line, so the routes get the room. A tap opens the form.
+  const [editing, setEditing] = useState(false);
+  useEffect(() => setEditing(false), [params.from, params.to]);
+  const compact = !!from && !!to && !editing;
+  // A vertical swipe on the top of the panel makes it larger or smaller.
+  const swipeY = useRef<number | null>(null);
+  const swiped = useRef(false);
+  const swipe = {
+    onPointerDown: (e: React.PointerEvent) => {
+      swipeY.current = e.clientY;
+      swiped.current = false;
+      // A press on the handle or the title follows the finger off the panel at once. A press on a
+      // header button waits for a real drag (below), so that a tap still reaches that button.
+      const button = (e.target as Element).closest("button");
+      if (!button || button === e.currentTarget) e.currentTarget.setPointerCapture(e.pointerId);
+    },
+    onPointerMove: (e: React.PointerEvent) => {
+      // Capture only a real drag, so that a tap still reaches the buttons in the header.
+      const el = e.currentTarget;
+      if (swipeY.current !== null && Math.abs(e.clientY - swipeY.current) > 8) {
+        if (!el.hasPointerCapture(e.pointerId)) el.setPointerCapture(e.pointerId);
+      }
+    },
+    onPointerUp: (e: React.PointerEvent) => {
+      const dy = swipeY.current === null ? 0 : e.clientY - swipeY.current;
+      swipeY.current = null;
+      if (Math.abs(dy) < 30) return;
+      swiped.current = true;
+      setSheet((s) => (dy < 0 ? (s === "min" ? "half" : "full") : s === "full" ? "half" : "min"));
+    },
+    onPointerCancel: () => {
+      swipeY.current = null;
+    },
+    // A swipe is not also a tap.
+    onClickCapture: (e: React.MouseEvent) => {
+      if (!swiped.current) return;
+      swiped.current = false;
+      e.preventDefault();
+      e.stopPropagation();
+    },
+  };
 
   const set = useCallback(
     (patch: Partial<z.infer<typeof search>>) =>
@@ -173,19 +214,25 @@ function Planner() {
           // On a phone the walkthrough has the whole screen: its step card replaces this panel.
           walk ? "max-md:hidden" : ""
         } ${
-          sheet === "full" ? "max-h-[88svh]" : sheet === "half" ? "max-h-[58svh]" : "max-h-[132px]"
+          // "full" also sets the height: a short panel would leave the suggestions under the keyboard.
+          sheet === "full"
+            ? "max-h-[88svh] max-md:h-[88svh]"
+            : sheet === "half"
+              ? "max-h-[58svh]"
+              : "max-h-[144px]"
         }`}
       >
         <button
           type="button"
-          className="mx-auto flex h-6 w-full items-center justify-center md:hidden"
+          {...swipe}
+          className="mx-auto flex h-7 w-full shrink-0 touch-none items-center justify-center md:hidden"
           aria-label={sheet === "full" ? "Make the panel smaller" : "Make the panel larger"}
           onClick={() => setSheet((s) => (s === "min" ? "half" : s === "half" ? "full" : "min"))}
         >
           <span className="h-1.5 w-10 rounded-full bg-muted-foreground/40" />
         </button>
         <div className="shrink-0 px-3 pb-2 md:pt-3">
-          <div className="mb-2 flex items-center justify-between">
+          <div {...swipe} className="mb-2 flex items-center justify-between max-md:touch-none">
             <h1 className="font-semibold text-base">
               <span className="mr-1.5 inline-grid size-6 place-items-center rounded bg-[#ff6319] font-bold text-sm text-white">
                 M
@@ -215,74 +262,103 @@ function Planner() {
               </button>
             </div>
           </div>
-          <div className="relative space-y-1.5">
-            <PlaceInput
-              label="From"
-              value={from}
-              onChange={(v) => set({ from: encode(v) })}
-              allowLocate
-            />
-            <PlaceInput label="To" value={to} onChange={(v) => set({ to: encode(v) })} />
+          {compact && from && to && (
             <button
               type="button"
-              aria-label="Swap start and destination"
-              className="absolute top-1/2 right-[-2px] grid size-7 -translate-y-1/2 translate-x-1/2 place-items-center rounded-full border bg-background shadow hover:bg-muted max-md:hidden"
-              onClick={() => set({ from: params.to, to: params.from })}
-            >
-              <ArrowUpDown className="size-3.5" />
-            </button>
-          </div>
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            <div className="flex rounded-md border p-0.5" role="radiogroup" aria-label="Route type">
-              {(Object.keys(PROFILE_LABEL) as Profile[]).map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  role="radio"
-                  aria-checked={profile === p}
-                  onClick={() => set({ p: p === "fastest" ? undefined : p })}
-                  className={`rounded px-2 py-1 text-xs pointer-coarse:py-2 ${profile === p ? "bg-[#ff6319] font-medium text-white" : "hover:bg-muted"}`}
-                >
-                  {PROFILE_LABEL[p]}
-                </button>
-              ))}
-            </div>
-            <select
-              aria-label="When"
-              className="h-8 rounded-md border bg-background px-1.5 text-xs pointer-coarse:h-10"
-              value={params.at ? (params.arrive ? "arrive" : "depart") : "now"}
-              onChange={(e) => {
-                const v = e.target.value;
-                if (v === "now") set({ at: undefined, arrive: undefined });
-                else {
-                  const local = new Date(Date.now() - new Date().getTimezoneOffset() * 60_000)
-                    .toISOString()
-                    .slice(0, 16);
-                  set({ at: params.at ?? local, arrive: v === "arrive" ? true : undefined });
-                }
+              className="flex w-full items-center gap-2 rounded-md border px-3 py-2 text-left md:hidden"
+              onClick={() => {
+                setEditing(true);
+                setSheet("full");
               }}
             >
-              <option value="now">Leave now</option>
-              <option value="depart">Depart at</option>
-              <option value="arrive">Arrive by</option>
-            </select>
-            {params.at && (
-              <input
-                type="datetime-local"
-                aria-label="Time"
-                className="h-8 rounded-md border bg-background px-1.5 text-xs pointer-coarse:h-10"
-                value={params.at}
-                onChange={(e) => set({ at: e.target.value || undefined })}
-              />
-            )}
-            <button
-              type="button"
-              aria-label="Swap start and destination"
-              className="grid size-8 place-items-center rounded-md border hover:bg-muted md:hidden pointer-coarse:size-10"
-              onClick={() => set({ from: params.to, to: params.from })}
-            >
-              <ArrowUpDown className="size-3.5" />
+              <span className="min-w-0 flex-1">
+                <span className="sr-only">Change the trip: </span>
+                <span className="block truncate font-medium text-sm">
+                  {from.label} → {to.label}
+                </span>
+                <span className="block truncate text-muted-foreground text-xs">
+                  {PROFILE_LABEL[profile]} ·{" "}
+                  {params.at
+                    ? `${params.arrive ? "Arrive by" : "Depart at"} ${params.at.replace("T", " ")}`
+                    : "Leave now"}
+                </span>
+              </span>
+              <Pencil className="size-4 shrink-0 text-muted-foreground" />
             </button>
+          )}
+          <div className={compact ? "max-md:hidden" : ""}>
+            <div
+              className="relative space-y-1.5 max-md:pr-12"
+              // On a phone the keyboard covers the bottom of the screen: the suggestions need the
+              // inputs at the top.
+              onFocus={(e) => {
+                if (e.target instanceof HTMLInputElement) setSheet("full");
+              }}
+            >
+              <PlaceInput
+                label="From"
+                value={from}
+                onChange={(v) => set({ from: encode(v) })}
+                allowLocate
+              />
+              <PlaceInput label="To" value={to} onChange={(v) => set({ to: encode(v) })} />
+              <button
+                type="button"
+                aria-label="Swap start and destination"
+                className="absolute top-1/2 right-0 grid size-10 -translate-y-1/2 place-items-center rounded-full border bg-background shadow hover:bg-muted md:right-[-2px] md:size-7 md:translate-x-1/2"
+                onClick={() => set({ from: params.to, to: params.from })}
+              >
+                <ArrowUpDown className="size-3.5" />
+              </button>
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <div
+                className="flex rounded-md border p-0.5"
+                role="radiogroup"
+                aria-label="Route type"
+              >
+                {(Object.keys(PROFILE_LABEL) as Profile[]).map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    role="radio"
+                    aria-checked={profile === p}
+                    onClick={() => set({ p: p === "fastest" ? undefined : p })}
+                    className={`rounded px-2 py-1 text-xs pointer-coarse:py-2 ${profile === p ? "bg-[#ff6319] font-medium text-white" : "hover:bg-muted"}`}
+                  >
+                    {PROFILE_LABEL[p]}
+                  </button>
+                ))}
+              </div>
+              <select
+                aria-label="When"
+                className="h-8 rounded-md border bg-background px-1.5 text-base pointer-coarse:h-10 md:pointer-fine:text-xs"
+                value={params.at ? (params.arrive ? "arrive" : "depart") : "now"}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  if (v === "now") set({ at: undefined, arrive: undefined });
+                  else {
+                    const local = new Date(Date.now() - new Date().getTimezoneOffset() * 60_000)
+                      .toISOString()
+                      .slice(0, 16);
+                    set({ at: params.at ?? local, arrive: v === "arrive" ? true : undefined });
+                  }
+                }}
+              >
+                <option value="now">Leave now</option>
+                <option value="depart">Depart at</option>
+                <option value="arrive">Arrive by</option>
+              </select>
+              {params.at && (
+                <input
+                  type="datetime-local"
+                  aria-label="Time"
+                  className="h-8 rounded-md border bg-background px-1.5 text-base pointer-coarse:h-10 md:pointer-fine:text-xs"
+                  value={params.at}
+                  onChange={(e) => set({ at: e.target.value || undefined })}
+                />
+              )}
+            </div>
           </div>
         </div>
 

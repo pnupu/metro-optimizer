@@ -187,8 +187,9 @@ function StationCard({
   const signpost = <Signpost className="size-4 shrink-0 text-[#ff6319]" aria-hidden />;
   return (
     <section className="mt-2 rounded-lg border border-[#ff6319]/40 bg-[#ff6319]/5 p-3">
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
+      {/* On a narrow phone the button goes below the title, so the title keeps its width. */}
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 flex-1 basis-40">
           <div className="text-muted-foreground text-xs uppercase tracking-wide">
             {guide.poi
               ? `${direction === "in" ? "From" : "To"} ${guide.poi.name} · inside, via ${station.name} station`
